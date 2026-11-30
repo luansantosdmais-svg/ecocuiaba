@@ -6,22 +6,28 @@ Deploy no Render:
     uvicorn main:app --host 0.0.0.0 --port $PORT
 
 Sem SUPABASE_URL/SUPABASE_KEY a API opera integralmente em memória, com o
-mesmo seed do arquivo supabase/schema.sql. Se o Supabase estiver configurado
-mas indisponível, a API degrada automaticamente para o espelho em memória.
+mesmo estado base do arquivo supabase/schema.sql. Se o Supabase estiver
+configurado mas indisponível, a API degrada automaticamente para o espelho
+em memória.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import os
+import re
+import unicodedata
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 try:
     from dotenv import load_dotenv
@@ -37,16 +43,84 @@ REAIS_POR_COIN = 0.05
 REAIS_POR_KG = 10.0
 LIMIAR_ALERTA = 80.0
 KG_CO2_EVITADO_POR_KG = 2.5
+COTACAO = "1 kg = 200 EcoCoins = R$ 10,00 (1 EcoCoin = R$ 0,05)"
+DESTINO_COOPERATIVA = "Cooperativa de Reciclagem de Cuiabá"
 
 CATALOGO_RESGATES: Dict[str, int] = {
     "Muda de Árvore Nativa": 100,
     "Ingresso Cultural": 250,
-    "Passe de Ônibus": 120,
+    "Crédito Transporte Público Cuiabá": 120,
 }
+
+ALIASES_RESGATE: Dict[str, str] = {
+    "passe de onibus": "Crédito Transporte Público Cuiabá",
+    "transporte": "Crédito Transporte Público Cuiabá",
+    "onibus": "Crédito Transporte Público Cuiabá",
+}
+
+PESOS_PADRAO: Dict[str, float] = {
+    "smartphone/tablet": 0.4,
+    "smartphone": 0.4,
+    "tablet": 0.4,
+    "notebook/placa-mae": 1.8,
+    "notebook": 1.8,
+    "placa-mae": 1.8,
+    "cabos/roteador": 1.2,
+    "cabos": 1.2,
+    "roteador": 1.2,
+    "monitor/eletroportatil": 2.5,
+    "monitor": 2.5,
+    "eletroportatil": 2.5,
+}
+
+STATUS_TOTEM_PERMITIDOS = {
+    "OPERACIONAL",
+    "MANUTENCAO",
+    "SEM_CONEXAO",
+    "LIVRE",
+    "ENCHENDO",
+    "CHEIO",
+}
+STATUS_ALERTA_PERMITIDOS = {"EM_ROTA", "CONCLUIDO", "PENDENTE"}
+STATUS_ALERTA_ATIVOS = ("PENDENTE", "EM_ROTA")
+COLUNAS_SEFAZ = [
+    "protocolo",
+    "data_hora",
+    "cpf",
+    "usuario",
+    "totem",
+    "bairro",
+    "categoria",
+    "peso_kg",
+    "ecocoins",
+    "valor_iptu_reais",
+    "lei_referencia",
+]
+
+
+def _agora_dt() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return _agora_dt().isoformat()
+
+
+def _normalizar(texto: Any) -> str:
+    """Remove acentos e caixa para comparar categorias/itens."""
+    sem_acento = unicodedata.normalize("NFKD", str(texto or ""))
+    return sem_acento.encode("ascii", "ignore").decode("utf-8").strip().lower()
+
+
+def _normalizar_cpf(valor: Any) -> str:
+    return re.sub(r"\D+", "", str(valor or ""))
+
+
+def _formatar_cpf(valor: Any) -> str:
+    digitos = _normalizar_cpf(valor)
+    if len(digitos) == 11:
+        return f"{digitos[:3]}.{digitos[3:6]}.{digitos[6:9]}-{digitos[9:]}"
+    return str(valor or "")
 
 
 def _percentual(peso: float, capacidade: float) -> int:
@@ -65,63 +139,253 @@ def _status(totem: Dict[str, Any], percentual: int) -> str:
     return "LIVRE"
 
 
+def _formatar_totem(totem: Dict[str, Any]) -> Dict[str, Any]:
+    item = deepcopy(totem)
+    item.setdefault("endereco", "")
+    item.setdefault("horario", "")
+    item.setdefault("lat", None)
+    item.setdefault("lng", None)
+    peso = float(item.get("peso_atual_kg") or 0)
+    capacidade = float(item.get("capacidade_max_kg") or 50)
+    percentual = _percentual(peso, capacidade)
+    item["percentual_lotacao"] = percentual
+    item["status"] = _status(item, percentual)
+    return item
+
+
+TOTENS_BASE: List[Dict[str, Any]] = [
+    {
+        "codigo": "TOT-01",
+        "nome": "Totem Ganha Tempo Centro",
+        "bairro": "Centro Sul",
+        "distancia_km": 1.9,
+        "peso_atual_kg": 38.5,
+        "pos_x": 58.0,
+        "pos_y": 30.0,
+        "online": True,
+        "endereco": "Praça da República, 315 — Centro, Cuiabá-MT",
+        "horario": "Seg–Sex, 08h–18h",
+        "lat": -15.6010,
+        "lng": -56.0990,
+    },
+    {
+        "codigo": "TOT-02",
+        "nome": "Totem Rodoviária",
+        "bairro": "Rodoviária Parque",
+        "distancia_km": 2.0,
+        "peso_atual_kg": 34.0,
+        "pos_x": 34.0,
+        "pos_y": 62.0,
+        "online": True,
+        "endereco": "Av. Cavalcante Nunes, 500 — Rodoviária, Cuiabá-MT",
+        "horario": "Todos os dias, 06h–22h",
+        "lat": -15.6090,
+        "lng": -56.1030,
+    },
+    {
+        "codigo": "TOT-03",
+        "nome": "Totem UFMT",
+        "bairro": "Boa Esperança",
+        "distancia_km": 2.4,
+        "peso_atual_kg": 31.0,
+        "pos_x": 68.0,
+        "pos_y": 54.0,
+        "online": True,
+        "endereco": "Av. Fernando Corrêa da Costa, 2367 — Boa Esperança, Cuiabá-MT",
+        "horario": "Seg–Sex, 07h–19h",
+        "lat": -15.6060,
+        "lng": -56.0960,
+    },
+    {
+        "codigo": "TOT-04",
+        "nome": "Totem Pantanal Shopping",
+        "bairro": "Jardim Aclimação",
+        "distancia_km": 2.5,
+        "peso_atual_kg": 12.0,
+        "pos_x": 48.0,
+        "pos_y": 42.0,
+        "online": True,
+        "endereco": "Av. Isaac Póvoas, 500 — Jardim Aclimação, Cuiabá-MT",
+        "horario": "Todos os dias, 10h–22h",
+        "lat": -15.5770,
+        "lng": -56.1000,
+    },
+    {
+        "codigo": "TOT-05",
+        "nome": "Totem Parque Mãe Bonifácia",
+        "bairro": "Duque de Caxias",
+        "distancia_km": 2.9,
+        "peso_atual_kg": 17.0,
+        "pos_x": 72.0,
+        "pos_y": 26.0,
+        "online": True,
+        "endereco": "Rua 13 de Outubro, s/n — Duque de Caxias, Cuiabá-MT",
+        "horario": "Todos os dias, 08h–18h",
+        "lat": -15.5740,
+        "lng": -56.0970,
+    },
+    {
+        "codigo": "TOT-06",
+        "nome": "Totem UNIC Beira Rio",
+        "bairro": "Beira Rio",
+        "distancia_km": 3.1,
+        "peso_atual_kg": 27.0,
+        "pos_x": 26.0,
+        "pos_y": 34.0,
+        "online": True,
+        "endereco": "Av. Fernando Corrêa da Costa, 1195 — Beira Rio, Cuiabá-MT",
+        "horario": "Seg–Sex, 08h–20h",
+        "lat": -15.5890,
+        "lng": -56.1010,
+    },
+    {
+        "codigo": "TOT-07",
+        "nome": "Totem CPA / Morada do Ouro",
+        "bairro": "CPA II",
+        "distancia_km": 4.8,
+        "peso_atual_kg": 42.0,
+        "pos_x": 80.0,
+        "pos_y": 70.0,
+        "online": True,
+        "endereco": "Av. Jornalista Manoel de Menezes, 1300 — CPA II, Cuiabá-MT",
+        "horario": "Seg–Sáb, 08h–18h",
+        "lat": -15.6150,
+        "lng": -56.1050,
+    },
+    {
+        "codigo": "TOT-08",
+        "nome": "Totem Parque das Águas",
+        "bairro": "Centro Político",
+        "distancia_km": 4.2,
+        "peso_atual_kg": 21.0,
+        "pos_x": 42.0,
+        "pos_y": 20.0,
+        "online": False,
+        "endereco": "Av. República do Líbano, s/n — Centro Político, Cuiabá-MT",
+        "horario": "Todos os dias, 08h–18h",
+        "lat": -15.5980,
+        "lng": -56.1010,
+    },
+    {
+        "codigo": "TOT-09",
+        "nome": "Totem Orla do Porto",
+        "bairro": "Porto",
+        "distancia_km": 3.6,
+        "peso_atual_kg": 6.0,
+        "pos_x": 20.0,
+        "pos_y": 76.0,
+        "online": True,
+        "endereco": "Av. Getúlio Vargas, 800 — Porto, Cuiabá-MT",
+        "horario": "Todos os dias, 06h–20h",
+        "lat": -15.6040,
+        "lng": -56.1100,
+    },
+    {
+        "codigo": "TOT-10",
+        "nome": "Totem Coxipó",
+        "bairro": "Coxipó",
+        "distancia_km": 5.4,
+        "peso_atual_kg": 9.0,
+        "pos_x": 60.0,
+        "pos_y": 86.0,
+        "online": True,
+        "endereco": "Av. Presidente Castelo Branco, 3200 — Coxipó, Cuiabá-MT",
+        "horario": "Seg–Sex, 08h–17h",
+        "lat": -15.6320,
+        "lng": -56.0900,
+    },
+]
+
+DESCARTES_BASE: List[Dict[str, Any]] = [
+    {
+        "protocolo": "PROTO-2026-0001",
+        "categoria_item": "Monitor/Eletroportátil",
+        "peso_kg": 2.5,
+        "ecocoins_gerados": 500,
+        "valor_iptu_reais": 25.0,
+        "sincronizado_offline": False,
+        "codigo_totem": "TOT-01",
+        "dias": 12,
+    },
+    {
+        "protocolo": "PROTO-2026-0002",
+        "categoria_item": "Notebook/Placa-mãe",
+        "peso_kg": 1.8,
+        "ecocoins_gerados": 360,
+        "valor_iptu_reais": 18.0,
+        "sincronizado_offline": False,
+        "codigo_totem": "TOT-03",
+        "dias": 8,
+    },
+    {
+        "protocolo": "PROTO-2026-0003",
+        "categoria_item": "Cabos/Roteador",
+        "peso_kg": 1.2,
+        "ecocoins_gerados": 240,
+        "valor_iptu_reais": 12.0,
+        "sincronizado_offline": True,
+        "codigo_totem": "TOT-04",
+        "dias": 4,
+    },
+    {
+        "protocolo": "PROTO-2026-0004",
+        "categoria_item": "Smartphone/Tablet",
+        "peso_kg": 0.7,
+        "ecocoins_gerados": 140,
+        "valor_iptu_reais": 7.0,
+        "sincronizado_offline": False,
+        "codigo_totem": "TOT-05",
+        "dias": 2,
+    },
+]
+
+
 def _seed_memoria() -> Dict[str, List[Dict[str, Any]]]:
-    """Espelho local idêntico ao seed de supabase/schema.sql."""
+    """Espelho local idêntico ao estado base de supabase/schema.sql."""
     usuario_id = str(uuid.uuid4())
-    totens_seed = [
-        ("TOT-01", "Totem Ganha Tempo Centro", "Centro Sul", 1.9, 38.5, 58.0, 30.0, True),
-        ("TOT-02", "Totem Rodoviária", "Rodoviária Parque", 2.0, 34.0, 34.0, 62.0, True),
-        ("TOT-03", "Totem UFMT", "Boa Esperança", 2.4, 31.0, 68.0, 54.0, True),
-        ("TOT-04", "Totem Pantanal Shopping", "Jardim Aclimação", 2.5, 12.0, 48.0, 42.0, True),
-        ("TOT-05", "Totem Parque Mãe Bonifácia", "Duque de Caxias", 2.9, 17.0, 72.0, 26.0, True),
-        ("TOT-06", "Totem UNIC Beira Rio", "Beira Rio", 3.1, 27.0, 26.0, 34.0, True),
-        ("TOT-07", "Totem CPA / Morada do Ouro", "CPA II", 4.8, 42.0, 80.0, 70.0, True),
-        ("TOT-08", "Totem Parque das Águas", "Centro Político", 4.2, 21.0, 42.0, 20.0, False),
-        ("TOT-09", "Totem Orla do Porto", "Porto", 3.6, 6.0, 20.0, 76.0, True),
-        ("TOT-10", "Totem Coxipó", "Coxipó", 5.4, 9.0, 60.0, 86.0, True),
-    ]
-    ids = {codigo: str(uuid.uuid4()) for codigo, *_ in totens_seed}
-    agora = datetime.now(timezone.utc)
+    agora = _agora_dt()
 
-    totens = [
-        {
-            "id": ids[codigo],
-            "codigo": codigo,
-            "nome": nome,
-            "bairro": bairro,
-            "distancia_km": distancia,
-            "capacidade_max_kg": 50.0,
-            "peso_atual_kg": peso,
-            "pos_x": pos_x,
-            "pos_y": pos_y,
-            "online": online,
-            "atualizado_em": (agora - timedelta(minutes=index * 3)).isoformat(),
-        }
-        for index, (codigo, nome, bairro, distancia, peso, pos_x, pos_y, online) in enumerate(totens_seed)
-    ]
+    ids: Dict[str, str] = {}
+    totens: List[Dict[str, Any]] = []
+    for indice, base in enumerate(TOTENS_BASE):
+        codigo = base["codigo"]
+        ids[codigo] = str(uuid.uuid4())
+        totens.append(
+            {
+                "id": ids[codigo],
+                **deepcopy(base),
+                "capacidade_max_kg": 50.0,
+                "atualizado_em": (agora - timedelta(minutes=indice * 3)).isoformat(),
+            }
+        )
 
-    historico = [
-        ("Monitor/Eletroportátil", 2.5, 500, 25.0, False, "TOT-01", 12),
-        ("Notebook/Placa-mãe", 1.8, 360, 18.0, False, "TOT-03", 8),
-        ("Cabos/Roteador", 1.2, 240, 12.0, True, "TOT-04", 4),
-        ("Smartphone/Tablet", 0.7, 140, 7.0, False, "TOT-05", 2),
-    ]
-    descartes = [
-        {
-            "id": str(uuid.uuid4()),
-            "usuario_id": usuario_id,
-            "totem_id": ids[codigo],
-            "categoria_item": categoria,
-            "peso_kg": peso,
-            "sensor_indutivo_ok": True,
-            "camera_circuitos_ok": True,
-            "ecocoins_gerados": coins,
-            "valor_iptu_reais": reais,
-            "sincronizado_offline": offline,
-            "criado_em": (agora - timedelta(days=dias)).isoformat(),
-        }
-        for categoria, peso, coins, reais, offline, codigo, dias in historico
-    ]
+    descartes: List[Dict[str, Any]] = []
+    for base in DESCARTES_BASE:
+        detalhes = [
+            {
+                "categoria_item": base["categoria_item"],
+                "quantidade": 1,
+                "peso_kg": base["peso_kg"],
+                "peso_total_kg": base["peso_kg"],
+            }
+        ]
+        descartes.append(
+            {
+                "id": str(uuid.uuid4()),
+                "usuario_id": usuario_id,
+                "totem_id": ids[base["codigo_totem"]],
+                "protocolo": base["protocolo"],
+                "categoria_item": base["categoria_item"],
+                "itens_detalhe": detalhes,
+                "peso_kg": base["peso_kg"],
+                "sensor_indutivo_ok": True,
+                "camera_circuitos_ok": True,
+                "ecocoins_gerados": base["ecocoins_gerados"],
+                "valor_iptu_reais": base["valor_iptu_reais"],
+                "sincronizado_offline": base["sincronizado_offline"],
+                "criado_em": (agora - timedelta(days=base["dias"])).isoformat(),
+            }
+        )
 
     alertas = [
         {
@@ -301,71 +565,354 @@ def db_delete(table: str, row_id: str) -> Optional[Dict[str, Any]]:
     return deepcopy(removido)
 
 
-def _usuario_principal() -> Dict[str, Any]:
-    usuarios = db_select("usuarios")
-    if not usuarios:
-        return db_insert(
-            "usuarios",
-            {
-                "id": str(uuid.uuid4()),
-                "nome": "Maria",
-                "cpf": "123.456.789-00",
-                "ecocoins": 0,
-                "meta_iptu_reais": 100.0,
-                "criado_em": _now(),
-            },
+def _gerar_protocolo(existentes: Optional[List[Dict[str, Any]]] = None) -> str:
+    linhas = existentes if existentes is not None else db_select("descartes")
+    ano = _agora_dt().year
+    numeros = []
+    for linha in linhas:
+        encontrado = re.fullmatch(r"PROTO-(\d{4})-(\d+)", str(linha.get("protocolo") or ""))
+        if encontrado and int(encontrado.group(1)) == ano:
+            numeros.append(int(encontrado.group(2)))
+    proximo = max(numeros, default=0) + 1
+    while True:
+        candidato = f"PROTO-{ano}-{proximo:05d}"
+        if all(str(linha.get("protocolo") or "") != candidato for linha in linhas):
+            return candidato
+        proximo += 1
+
+
+def _gerar_mtr(codigo_totem: str, existentes: Optional[List[Dict[str, Any]]] = None) -> str:
+    linhas = existentes if existentes is not None else db_select("alertas_cooperativa")
+    numeros = []
+    for linha in linhas:
+        encontrado = re.fullmatch(
+            r"MTR-\d{8}-TOT-(\d+)", str(linha.get("comprovante_codigo") or "")
         )
-    return usuarios[0]
+        if encontrado:
+            numeros.append(int(encontrado.group(1)))
+    proximo = max(numeros, default=0) + 1
+    return f"MTR-{_agora_dt().strftime('%Y%m%d')}-TOT-{proximo:05d}"
+
+
+def _gerar_voucher() -> str:
+    return f"RESG-{_agora_dt().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+
+def _usuario_por_id_ou_cpf(
+    usuario_id: Optional[str] = None,
+    cpf: Optional[str] = None,
+    obrigatorio: bool = True,
+) -> Optional[Dict[str, Any]]:
+    usuarios = db_select("usuarios")
+    if usuario_id:
+        encontrado = next(
+            (u for u in usuarios if str(u.get("id")) == str(usuario_id)), None
+        )
+    elif cpf:
+        digitos = _normalizar_cpf(cpf)
+        encontrado = (
+            next((u for u in usuarios if _normalizar_cpf(u.get("cpf")) == digitos), None)
+            if digitos
+            else None
+        )
+    else:
+        encontrado = next(
+            (u for u in usuarios if _normalizar_cpf(u.get("cpf")) == "12345678900"), None
+        )
+        if encontrado is None and usuarios:
+            encontrado = usuarios[0]
+    if encontrado is None and obrigatorio:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    return encontrado
+
+
+def _usuario_principal() -> Dict[str, Any]:
+    encontrado = _usuario_por_id_ou_cpf(obrigatorio=False)
+    if encontrado is not None:
+        return encontrado
+    return db_insert("usuarios", deepcopy(_seed_memoria()["usuarios"][0]))
+
+
+def _buscar_totem_opcional(totem_id: Any) -> Optional[Dict[str, Any]]:
+    if totem_id is None:
+        return None
+    return next(
+        (
+            t
+            for t in db_select("totens")
+            if str(t.get("id")) == str(totem_id) or str(t.get("codigo")) == str(totem_id)
+        ),
+        None,
+    )
 
 
 def _buscar_totem(totem_id: str) -> Dict[str, Any]:
-    for totem in db_select("totens"):
-        if str(totem.get("id")) == totem_id or totem.get("codigo") == totem_id:
-            return totem
-    raise HTTPException(status_code=404, detail=f"Totem {totem_id} não encontrado.")
+    totem = _buscar_totem_opcional(totem_id)
+    if totem is None:
+        raise HTTPException(status_code=404, detail=f"Totem {totem_id} não encontrado.")
+    return totem
 
 
 def _totens_formatados() -> List[Dict[str, Any]]:
-    totens = []
-    for totem in db_select("totens"):
-        percentual = _percentual(totem["peso_atual_kg"], totem["capacidade_max_kg"])
-        item = deepcopy(totem)
-        item["percentual_lotacao"] = percentual
-        item["status"] = _status(totem, percentual)
-        totens.append(item)
-    return totens
+    return [_formatar_totem(totem) for totem in db_select("totens")]
 
 
-class DescarteRequest(BaseModel):
-    totem_id: str = Field(min_length=1)
-    categoria_item: str = Field(min_length=1)
-    peso_kg: float = Field(gt=0, le=50)
-    sensor_indutivo_ok: bool = True
-    camera_circuitos_ok: bool = True
-    modo_offline_sync: bool = False
-    usuario_id: Optional[str] = None
+def _peso_padrao(categoria: str) -> Optional[float]:
+    return PESOS_PADRAO.get(_normalizar(categoria))
 
-    @field_validator("categoria_item")
+
+def _comprovante(
+    descarte: Dict[str, Any],
+    usuario: Optional[Dict[str, Any]] = None,
+    totem: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if usuario is None:
+        usuario = _usuario_por_id_ou_cpf(usuario_id=descarte.get("usuario_id"), obrigatorio=False)
+    if totem is None:
+        totem = _buscar_totem_opcional(descarte.get("totem_id"))
+    usuario = usuario or {}
+    totem = totem or {}
+
+    itens = descarte.get("itens_detalhe")
+    if not isinstance(itens, list) or not itens:
+        peso = float(descarte.get("peso_kg") or 0)
+        itens = [
+            {
+                "categoria_item": descarte.get("categoria_item") or "",
+                "quantidade": 1,
+                "peso_kg": peso,
+                "peso_total_kg": peso,
+            }
+        ]
+
+    return {
+        "protocolo": str(descarte.get("protocolo") or ""),
+        "cpf": _formatar_cpf(usuario.get("cpf")),
+        "nome": usuario.get("nome") or "",
+        "totem": totem.get("codigo") or str(totem.get("id") or ""),
+        "bairro": totem.get("bairro") or "",
+        "itens": deepcopy(itens),
+        "categoria": descarte.get("categoria_item") or "",
+        "peso_auditado_kg": round(float(descarte.get("peso_kg") or 0), 2),
+        "ecocoins_creditadas": int(descarte.get("ecocoins_gerados") or 0),
+        "valor_iptu_reais": round(float(descarte.get("valor_iptu_reais") or 0), 2),
+        "emitido_em": descarte.get("criado_em") or _now(),
+        "referencia_legal": LEI_REFERENCIA,
+    }
+
+
+def _resumo(
+    usuario: Dict[str, Any],
+    descartes: List[Dict[str, Any]],
+    alertas: List[Dict[str, Any]],
+    totens: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    ecocoins = int(usuario.get("ecocoins") or 0)
+    desconto = round(ecocoins * REAIS_POR_COIN, 2)
+    meta = float(usuario.get("meta_iptu_reais") or 100.0)
+    kg_reciclados = round(sum(float(d.get("peso_kg") or 0) for d in descartes), 2)
+    return {
+        "ecocoins": ecocoins,
+        "desconto_iptu_reais": desconto,
+        "valor_iptu_reais": desconto,
+        "meta_iptu_reais": meta,
+        "falta_meta_reais": round(max(0.0, meta - desconto), 2),
+        "progresso_percentual": min(100, int(round((desconto / meta) * 100))) if meta else 0,
+        "total_descartes": len(descartes),
+        "kg_reciclados": kg_reciclados,
+        "co2_evitado_kg": round(kg_reciclados * KG_CO2_EVITADO_POR_KG, 2),
+        "totens_online": sum(1 for t in totens if t.get("online")),
+        "totens_total": len(totens),
+        "alertas_ativos": sum(1 for a in alertas if a.get("status") in STATUS_ALERTA_ATIVOS),
+        "peso_total_totens_kg": round(
+            sum(float(t.get("peso_atual_kg") or 0) for t in totens), 2
+        ),
+        "cotacao": COTACAO,
+    }
+
+
+class ConfigPadrao(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class LoginRequest(ConfigPadrao):
+    nome: str = Field(min_length=1, max_length=120)
+    cpf: str = Field(min_length=1, max_length=30)
+
+    @field_validator("nome")
     @classmethod
-    def normalize_categoria(cls, valor: str) -> str:
+    def validar_nome(cls, valor: str) -> str:
+        limpo = valor.strip()
+        if not limpo:
+            raise ValueError("Nome é obrigatório.")
+        return limpo
+
+    @field_validator("cpf")
+    @classmethod
+    def validar_cpf(cls, valor: str) -> str:
         return valor.strip()
 
 
-class ResgateRequest(BaseModel):
+class UsuarioPatchRequest(ConfigPadrao):
+    nome: Optional[str] = None
+    meta_iptu_reais: Optional[float] = None
+
+    @field_validator("nome")
+    @classmethod
+    def validar_nome(cls, valor: Optional[str]) -> Optional[str]:
+        if valor is None:
+            return None
+        limpo = valor.strip()
+        if not limpo:
+            raise ValueError("Nome não pode ficar vazio.")
+        return limpo
+
+    @field_validator("meta_iptu_reais")
+    @classmethod
+    def validar_meta(cls, valor: Optional[float]) -> Optional[float]:
+        if valor is not None and valor < 0:
+            raise ValueError("meta_iptu_reais não pode ser negativa.")
+        return valor
+
+
+class ItemDescarte(ConfigPadrao):
+    categoria_item: str = Field(min_length=1)
+    quantidade: int = Field(default=1, gt=0, le=1000)
+    peso_kg: Optional[float] = Field(default=None, gt=0, le=50)
+
+    @field_validator("categoria_item")
+    @classmethod
+    def validar_categoria(cls, valor: str) -> str:
+        limpo = valor.strip()
+        if not limpo:
+            raise ValueError("categoria_item é obrigatório.")
+        return limpo
+
+
+class DescarteRequest(ConfigPadrao):
+    totem_id: str = Field(min_length=1)
+    usuario_id: Optional[str] = None
+    itens: Optional[List[ItemDescarte]] = None
+    categoria_item: Optional[str] = None
+    peso_kg: Optional[float] = Field(default=None, gt=0, le=50)
+    sensor_indutivo_ok: bool = True
+    camera_circuitos_ok: bool = True
+    modo_offline_sync: bool = False
+
+    @field_validator("categoria_item")
+    @classmethod
+    def validar_categoria_legada(cls, valor: Optional[str]) -> Optional[str]:
+        return valor.strip() if valor else valor
+
+    @model_validator(mode="after")
+    def aceitar_formato_legado(self) -> "DescarteRequest":
+        if not self.itens:
+            if not self.categoria_item:
+                raise ValueError("Informe 'itens' ou 'categoria_item'.")
+            self.itens = [
+                ItemDescarte(
+                    categoria_item=self.categoria_item,
+                    quantidade=1,
+                    peso_kg=self.peso_kg,
+                )
+            ]
+        return self
+
+
+class ResgateRequest(ConfigPadrao):
     item: str = Field(min_length=1)
-    custo_ecocoins: Optional[int] = None
+    custo_ecocoins: Optional[int] = Field(default=None, gt=0)
     usuario_id: Optional[str] = None
 
     @field_validator("item")
     @classmethod
-    def normalize_item(cls, valor: str) -> str:
+    def validar_item(cls, valor: str) -> str:
         return valor.strip()
+
+
+class TotemStatusRequest(ConfigPadrao):
+    online: Optional[bool] = None
+    status: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def validar_status(cls, valor: Optional[str]) -> Optional[str]:
+        if valor is None:
+            return None
+        limpo = valor.strip().upper()
+        if limpo not in STATUS_TOTEM_PERMITIDOS:
+            raise ValueError(f"Status inválido. Use: {', '.join(sorted(STATUS_TOTEM_PERMITIDOS))}.")
+        return limpo
+
+    @model_validator(mode="after")
+    def exigir_payload(self) -> "TotemStatusRequest":
+        if self.online is None and self.status is None:
+            raise ValueError("Informe 'online' ou 'status'.")
+        return self
+
+
+class AlertaStatusRequest(ConfigPadrao):
+    status: str
+
+    @field_validator("status")
+    @classmethod
+    def validar_status(cls, valor: str) -> str:
+        limpo = valor.strip().upper()
+        if limpo not in STATUS_ALERTA_PERMITIDOS:
+            raise ValueError("Status inválido. Use PENDENTE, EM_ROTA ou CONCLUIDO.")
+        return limpo
+
+
+def _itens_para_gravacao(itens: List[ItemDescarte]) -> tuple[List[Dict[str, Any]], float, str]:
+    """Converte itens do novo formato em detalhes, peso total e categoria agregada."""
+    detalhes: List[Dict[str, Any]] = []
+    categorias: List[str] = []
+    peso_total = 0.0
+    for item in itens:
+        categoria = item.categoria_item.strip()
+        peso_unitario = item.peso_kg
+        if peso_unitario is None:
+            peso_unitario = _peso_padrao(categoria)
+        if peso_unitario is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Informe peso_kg para '{categoria}' ou use uma categoria do catálogo.",
+            )
+        quantidade = int(item.quantidade)
+        peso_item = round(float(peso_unitario) * quantidade, 4)
+        detalhes.append(
+            {
+                "categoria_item": categoria,
+                "quantidade": quantidade,
+                "peso_kg": round(float(peso_unitario), 4),
+                "peso_total_kg": round(peso_item, 2),
+            }
+        )
+        categorias.append(categoria if quantidade == 1 else f"{categoria} x{quantidade}")
+        peso_total += peso_item
+    if not detalhes:
+        raise HTTPException(status_code=400, detail="Nenhum item informado para o descarte.")
+    return detalhes, round(peso_total, 2), " + ".join(categorias)
+
+
+def _item_catalogo(item: str) -> tuple[str, int]:
+    chave = _normalizar(item)
+    for nome, custo in CATALOGO_RESGATES.items():
+        if _normalizar(nome) == chave:
+            return nome, custo
+    if chave in ALIASES_RESGATE:
+        nome = ALIASES_RESGATE[chave]
+        return nome, CATALOGO_RESGATES[nome]
+    raise HTTPException(
+        status_code=400,
+        detail=f"Item inválido. Catálogo: {', '.join(CATALOGO_RESGATES.keys())}.",
+    )
 
 
 app = FastAPI(
     title="EcoCuiabá API",
     description=f"Descarte inteligente de lixo eletrônico — {LEI_REFERENCIA}",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 origins = [origem.strip() for origem in os.getenv("CORS_ORIGINS", "*").split(",") if origem.strip()]
@@ -389,77 +936,185 @@ def healthcheck() -> Dict[str, Any]:
     }
 
 
+@app.post("/api/usuarios/login")
+def login(payload: LoginRequest) -> Dict[str, Any]:
+    digitos = _normalizar_cpf(payload.cpf)
+    if len(digitos) != 11:
+        raise HTTPException(status_code=400, detail="CPF inválido: informe os 11 dígitos.")
+
+    existente = next(
+        (u for u in db_select("usuarios") if _normalizar_cpf(u.get("cpf")) == digitos),
+        None,
+    )
+    if existente is not None:
+        return {"mensagem": "Login realizado com sucesso.", "usuario": existente}
+
+    usuario = db_insert(
+        "usuarios",
+        {
+            "id": str(uuid.uuid4()),
+            "nome": payload.nome,
+            "cpf": _formatar_cpf(digitos),
+            "ecocoins": 100,
+            "meta_iptu_reais": 100.0,
+            "criado_em": _now(),
+        },
+    )
+    return {
+        "mensagem": "Usuário criado com 100 EcoCoins de bônus e meta de R$ 100,00.",
+        "usuario": usuario,
+    }
+
+
+@app.patch("/api/usuarios/{usuario_id}")
+def atualizar_usuario(usuario_id: str, payload: UsuarioPatchRequest) -> Dict[str, Any]:
+    usuario = next(
+        (u for u in db_select("usuarios") if str(u.get("id")) == str(usuario_id)), None
+    )
+    if usuario is None:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+
+    patch: Dict[str, Any] = {}
+    if payload.nome is not None:
+        patch["nome"] = payload.nome
+    if payload.meta_iptu_reais is not None:
+        patch["meta_iptu_reais"] = round(float(payload.meta_iptu_reais), 2)
+    if not patch:
+        return {"mensagem": "Nenhuma alteração informada.", "usuario": usuario}
+
+    atualizado = db_update("usuarios", usuario["id"], patch)
+    return {"mensagem": "Perfil atualizado com sucesso.", "usuario": atualizado}
+
+
 @app.get("/api/dashboard")
-def dashboard() -> Dict[str, Any]:
-    usuario = _usuario_principal()
+def dashboard(
+    usuario_id: Optional[str] = Query(default=None),
+    cpf: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    usuario = _usuario_por_id_ou_cpf(usuario_id=usuario_id, cpf=cpf, obrigatorio=False)
+    filtrado = bool(usuario_id or cpf) and usuario is not None
+    if usuario is None:
+        usuario = _usuario_principal()
+    uid = str(usuario.get("id")) if usuario else ""
+
     totens = _totens_formatados()
-    descartes = sorted(
+    todos_descartes = sorted(
         db_select("descartes"),
         key=lambda item: item.get("criado_em") or "",
         reverse=True,
     )
-    alertas = sorted(
-        [a for a in db_select("alertas_cooperativa") if a.get("status") == "PENDENTE"],
+    descartes = (
+        [d for d in todos_descartes if str(d.get("usuario_id")) == uid]
+        if filtrado
+        else todos_descartes
+    )
+    todos_resgates = sorted(
+        db_select("resgates"),
         key=lambda item: item.get("criado_em") or "",
         reverse=True,
     )
-    kg_reciclados = round(sum(float(d.get("peso_kg") or 0) for d in descartes), 2)
-    desconto = round(int(usuario.get("ecocoins") or 0) * REAIS_POR_COIN, 2)
-    meta = float(usuario.get("meta_iptu_reais") or 100.0)
+    resgates = (
+        [r for r in todos_resgates if str(r.get("usuario_id")) == uid]
+        if filtrado
+        else todos_resgates
+    )
+    alertas = sorted(
+        [
+            a
+            for a in db_select("alertas_cooperativa")
+            if a.get("status") in STATUS_ALERTA_ATIVOS
+        ],
+        key=lambda item: item.get("criado_em") or "",
+        reverse=True,
+    )
 
     return {
         "usuario": usuario,
         "totens": totens,
         "descartes": descartes,
         "alertas": alertas,
-        "resgates": db_select("resgates"),
+        "resgates": resgates,
         "catalogo_resgates": CATALOGO_RESGATES,
-        "resumo": {
-            "ecocoins": int(usuario.get("ecocoins") or 0),
-            "desconto_iptu_reais": desconto,
-            "meta_iptu_reais": meta,
-            "falta_meta_reais": round(max(0.0, meta - desconto), 2),
-            "progresso_percentual": min(100, int(round((desconto / meta) * 100))) if meta else 0,
-            "total_descartes": len(descartes),
-            "kg_reciclados": kg_reciclados,
-            "co2_evitado_kg": round(kg_reciclados * KG_CO2_EVITADO_POR_KG, 2),
-            "totens_online": sum(1 for t in totens if t.get("online")),
-            "totens_total": len(totens),
-            "alertas_ativos": len(alertas),
-            "peso_total_totens_kg": round(sum(float(t["peso_atual_kg"]) for t in totens), 2),
-        },
+        "resumo": _resumo(usuario, descartes, alertas, totens),
         "sincronizado": STORE.enabled and not STORE.degraded,
         "lei_referencia": LEI_REFERENCIA,
     }
 
 
+@app.get("/api/institucional")
+def institucional() -> Dict[str, Any]:
+    usuarios = db_select("usuarios")
+    totens = _totens_formatados()
+    usuarios_por_id = {str(u.get("id")): u for u in usuarios}
+    totens_por_id = {str(t.get("id")): t for t in totens}
+    descartes = []
+    for bruto in sorted(
+        db_select("descartes"),
+        key=lambda item: item.get("criado_em") or "",
+        reverse=True,
+    ):
+        linha = deepcopy(bruto)
+        usuario_linha = usuarios_por_id.get(str(bruto.get("usuario_id"))) or {}
+        totem_linha = totens_por_id.get(str(bruto.get("totem_id"))) or {}
+        linha["cpf"] = _formatar_cpf(usuario_linha.get("cpf"))
+        linha["usuario_nome"] = usuario_linha.get("nome") or ""
+        linha["totem_codigo"] = totem_linha.get("codigo") or ""
+        linha["bairro"] = totem_linha.get("bairro") or ""
+        descartes.append(linha)
+    alertas = sorted(
+        [
+            a
+            for a in db_select("alertas_cooperativa")
+            if a.get("status") in STATUS_ALERTA_ATIVOS
+        ],
+        key=lambda item: item.get("criado_em") or "",
+        reverse=True,
+    )
+    kpis = {
+        "total_usuarios": len(usuarios),
+        "kg_reciclados": round(sum(float(d.get("peso_kg") or 0) for d in descartes), 2),
+        "creditos_iptu_gerados": round(
+            sum(float(d.get("valor_iptu_reais") or 0) for d in descartes), 2
+        ),
+        "totens_ativos": sum(1 for t in totens if t.get("online")),
+        "totens_total": len(totens),
+    }
+    return {
+        "kpis": kpis,
+        "totens": totens,
+        "descartes": descartes,
+        "alertas": alertas,
+        "usuarios": usuarios,
+        "lei_referencia": LEI_REFERENCIA,
+        "sincronizado": STORE.enabled and not STORE.degraded,
+    }
+
+
 @app.post("/api/reset")
-def resetar_demo() -> Dict[str, Any]:
-    """Restaura o estado exato dos slides (Supabase + espelho em memória)."""
+def resetar_estado_base() -> Dict[str, Any]:
+    """Restaura o estado base no Supabase e no espelho, preservando contas reais."""
     seed = _seed_memoria()
     codigo_seed_por_id = {totem["id"]: totem["codigo"] for totem in seed["totens"]}
 
     usuarios = db_select("usuarios")
-    usuario = next((u for u in usuarios if u.get("cpf") == "123.456.789-00"), None)
-    if usuario is None:
-        usuario = db_insert("usuarios", deepcopy(seed["usuarios"][0]))
+    maria = next(
+        (u for u in usuarios if _normalizar_cpf(u.get("cpf")) == "12345678900"), None
+    )
+    if maria is None:
+        maria = db_insert("usuarios", deepcopy(seed["usuarios"][0]))
     else:
-        usuario = db_update(
+        maria = db_update(
             "usuarios",
-            usuario["id"],
-            {"ecocoins": 1240, "meta_iptu_reais": 100.0, "nome": "Maria"},
+            maria["id"],
+            {"nome": "Maria", "ecocoins": 1240, "meta_iptu_reais": 100.0},
         )
 
     totens_atuais = db_select("totens")
-    campos_totem = (
-        "nome", "bairro", "distancia_km", "capacidade_max_kg",
-        "peso_atual_kg", "pos_x", "pos_y", "online",
-    )
     for desejado in seed["totens"]:
         atual = next((t for t in totens_atuais if t.get("codigo") == desejado["codigo"]), None)
-        payload = {campo: desejado[campo] for campo in campos_totem}
+        payload = {chave: valor for chave, valor in desejado.items() if chave != "id"}
         if atual is None:
-            db_insert("totens", {"codigo": desejado["codigo"], **payload})
+            db_insert("totens", payload)
         else:
             db_update("totens", atual["id"], payload)
 
@@ -471,7 +1126,7 @@ def resetar_demo() -> Dict[str, Any]:
 
     for descarte in seed["descartes"]:
         payload = {chave: valor for chave, valor in descarte.items() if chave != "id"}
-        payload["usuario_id"] = usuario["id"]
+        payload["usuario_id"] = maria["id"]
         payload["totem_id"] = codigo_para_id[codigo_seed_por_id[descarte["totem_id"]]]
         db_insert("descartes", payload)
 
@@ -481,29 +1136,25 @@ def resetar_demo() -> Dict[str, Any]:
     db_insert("alertas_cooperativa", payload_alerta)
 
     return {
-        "mensagem": "Demo resetada para o estado inicial dos slides.",
-        "dashboard": dashboard(),
+        "mensagem": "Estado base restaurado com sucesso.",
+        "dashboard": dashboard(usuario_id=str(maria["id"])),
     }
 
 
 @app.post("/api/descartar")
 def descartar(payload: DescarteRequest) -> Dict[str, Any]:
     totem = _buscar_totem(payload.totem_id)
-    usuarios = db_select("usuarios")
-    usuario = next(
-        (u for u in usuarios if payload.usuario_id and str(u["id"]) == payload.usuario_id),
-        None,
-    ) or _usuario_principal()
+    usuario = _usuario_por_id_ou_cpf(
+        usuario_id=payload.usuario_id, obrigatorio=bool(payload.usuario_id)
+    )
+    if usuario is None:
+        usuario = _usuario_principal()
 
-    if not totem.get("online", True):
-        raise HTTPException(
-            status_code=409,
-            detail="Totem sem conexão. O descarte ficou na fila offline e será sincronizado.",
-        )
-
-    coins_gerados = int(round(payload.peso_kg * COINS_POR_KG))
-    valor_iptu = round(payload.peso_kg * REAIS_POR_KG, 2)
-    peso_atualizado = round(float(totem["peso_atual_kg"]) + payload.peso_kg, 2)
+    itens_detalhe, peso_total, categoria_agregada = _itens_para_gravacao(payload.itens or [])
+    protocolo = _gerar_protocolo(db_select("descartes"))
+    coins_gerados = int(round(peso_total * COINS_POR_KG))
+    valor_iptu = round(peso_total * REAIS_POR_KG, 2)
+    peso_atualizado = round(float(totem.get("peso_atual_kg") or 0) + peso_total, 2)
 
     descarte = db_insert(
         "descartes",
@@ -511,13 +1162,15 @@ def descartar(payload: DescarteRequest) -> Dict[str, Any]:
             "id": str(uuid.uuid4()),
             "usuario_id": usuario["id"],
             "totem_id": totem["id"],
-            "categoria_item": payload.categoria_item,
-            "peso_kg": payload.peso_kg,
+            "protocolo": protocolo,
+            "categoria_item": categoria_agregada,
+            "itens_detalhe": itens_detalhe,
+            "peso_kg": peso_total,
             "sensor_indutivo_ok": payload.sensor_indutivo_ok,
             "camera_circuitos_ok": payload.camera_circuitos_ok,
             "ecocoins_gerados": coins_gerados,
             "valor_iptu_reais": valor_iptu,
-            "sincronizado_offline": payload.modo_offline_sync,
+            "sincronizado_offline": payload.modo_offline_sync or not totem.get("online", True),
             "criado_em": _now(),
         },
     )
@@ -527,20 +1180,29 @@ def descartar(payload: DescarteRequest) -> Dict[str, Any]:
         usuario["id"],
         {"ecocoins": int(usuario.get("ecocoins") or 0) + coins_gerados},
     )
-    totem_atualizado = db_update("totens", totem["id"], {"peso_atual_kg": peso_atualizado})
+    totem_atualizado = db_update(
+        "totens",
+        totem["id"],
+        {"peso_atual_kg": peso_atualizado, "atualizado_em": _now()},
+    )
 
     percentual = _percentual(peso_atualizado, totem_atualizado["capacidade_max_kg"])
-    alerta_gerado = None
+    alerta_gerado: Optional[Dict[str, Any]] = None
     if percentual >= LIMIAR_ALERTA:
-        pendentes = [
-            a
-            for a in db_select("alertas_cooperativa")
-            if str(a.get("totem_id")) == str(totem["id"]) and a.get("status") == "PENDENTE"
-        ]
-        if pendentes:
+        alertas = db_select("alertas_cooperativa")
+        existente = next(
+            (
+                a
+                for a in alertas
+                if str(a.get("totem_id")) == str(totem["id"])
+                and a.get("status") in STATUS_ALERTA_ATIVOS
+            ),
+            None,
+        )
+        if existente is not None:
             alerta_gerado = db_update(
                 "alertas_cooperativa",
-                pendentes[0]["id"],
+                existente["id"],
                 {
                     "percentual_lotacao": float(percentual),
                     "peso_coletar_kg": peso_atualizado,
@@ -561,78 +1223,60 @@ def descartar(payload: DescarteRequest) -> Dict[str, Any]:
                 },
             )
 
-    totem_atualizado["percentual_lotacao"] = percentual
-    totem_atualizado["status"] = _status(totem_atualizado, percentual)
-
     return {
         "mensagem": "Descarte auditado e creditado com sucesso.",
         "descarte": descarte,
         "usuario": usuario_atualizado,
-        "totem": totem_atualizado,
+        "totem": _formatar_totem(totem_atualizado),
         "alerta_gerado": alerta_gerado,
+        "protocolo": protocolo,
+        "comprovante": _comprovante(descarte, usuario_atualizado, totem_atualizado),
         "ecocoins_gerados": coins_gerados,
         "valor_iptu_reais": valor_iptu,
-        "cotacao": "1 kg = 200 EcoCoins = R$ 10,00 (1 EcoCoin = R$ 0,05)",
+        "cotacao": COTACAO,
     }
 
 
-@app.post("/api/cooperativa/coletar/{totem_id}")
-def coletar(totem_id: str) -> Dict[str, Any]:
-    totem = _buscar_totem(totem_id)
-    totem_vazio = db_update("totens", totem["id"], {"peso_atual_kg": 0.0})
-    codigo = "LGR-{}-{}-{}".format(
-        datetime.now(timezone.utc).strftime("%Y%m%d"),
-        totem.get("codigo", "TOT"),
-        uuid.uuid4().hex[:6].upper(),
+@app.get("/api/comprovantes/{protocolo}")
+def comprovante_por_protocolo(protocolo: str) -> Dict[str, Any]:
+    alvo = protocolo.strip().upper()
+    linhas = sorted(
+        [
+            d
+            for d in db_select("descartes")
+            if str(d.get("protocolo") or "").strip().upper() == alvo
+        ],
+        key=lambda item: item.get("criado_em") or "",
+        reverse=True,
     )
-    concluidos: List[Dict[str, Any]] = []
-    for alerta in db_select("alertas_cooperativa"):
-        if str(alerta.get("totem_id")) == str(totem["id"]) and alerta.get("status") == "PENDENTE":
-            concluidos.append(
-                db_update(
-                    "alertas_cooperativa",
-                    alerta["id"],
-                    {
-                        "status": "CONCLUIDO",
-                        "comprovante_codigo": codigo,
-                        "concluido_em": _now(),
-                    },
-                )
-            )
-    totem_vazio["percentual_lotacao"] = 0
-    totem_vazio["status"] = _status(totem_vazio, 0)
+    if not linhas:
+        raise HTTPException(status_code=404, detail=f"Protocolo {protocolo} não encontrado.")
 
+    descarte = linhas[0]
+    usuario = _usuario_por_id_ou_cpf(usuario_id=descarte.get("usuario_id"), obrigatorio=False)
+    totem = _buscar_totem_opcional(descarte.get("totem_id"))
     return {
-        "mensagem": "Coleta concluída e comprovante de logística reversa emitido.",
-        "totem": totem_vazio,
-        "comprovante": {
-            "codigo": codigo,
-            "totem": totem.get("codigo"),
-            "nome": totem.get("nome"),
-            "peso_coletado_kg": float(totem.get("peso_atual_kg") or 0),
-            "emitido_em": _now(),
-            "referencia_legal": LEI_REFERENCIA,
-        },
-        "alertas_concluidos": concluidos,
+        "comprovante": _comprovante(descarte, usuario, totem),
+        "descartes": linhas,
+        "usuario": usuario,
+        "totem": _formatar_totem(totem) if totem else None,
+        "referencia_legal": LEI_REFERENCIA,
     }
 
 
 @app.post("/api/resgatar")
 def resgatar(payload: ResgateRequest) -> Dict[str, Any]:
-    usuarios = db_select("usuarios")
-    usuario = next(
-        (u for u in usuarios if payload.usuario_id and str(u["id"]) == payload.usuario_id),
-        None,
-    ) or _usuario_principal()
-
-    if payload.item not in CATALOGO_RESGATES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Item inválido. Catálogo: {', '.join(CATALOGO_RESGATES.keys())}.",
-        )
-    custo = CATALOGO_RESGATES[payload.item]
+    item, custo = _item_catalogo(payload.item)
     if payload.custo_ecocoins is not None and payload.custo_ecocoins != custo:
-        raise HTTPException(status_code=400, detail=f"{payload.item} custa exatamente {custo} EcoCoins.")
+        raise HTTPException(
+            status_code=400, detail=f"{item} custa exatamente {custo} EcoCoins."
+        )
+
+    usuario = _usuario_por_id_ou_cpf(
+        usuario_id=payload.usuario_id, obrigatorio=bool(payload.usuario_id)
+    )
+    if usuario is None:
+        usuario = _usuario_principal()
 
     saldo = int(usuario.get("ecocoins") or 0)
     if saldo < custo:
@@ -642,25 +1286,242 @@ def resgatar(payload: ResgateRequest) -> Dict[str, Any]:
         )
 
     usuario_atualizado = db_update("usuarios", usuario["id"], {"ecocoins": saldo - custo})
-    codigo = "RESG-{}-{}".format(
-        datetime.now(timezone.utc).strftime("%Y%m%d"),
-        uuid.uuid4().hex[:6].upper(),
-    )
+    codigo = _gerar_voucher()
     resgate = db_insert(
         "resgates",
         {
             "id": str(uuid.uuid4()),
             "usuario_id": usuario["id"],
-            "item": payload.item,
+            "item": item,
             "custo_ecocoins": custo,
             "codigo": codigo,
+            "codigo_voucher": codigo,
+            "status": "VALIDO",
             "criado_em": _now(),
         },
     )
     return {
-        "mensagem": f"Resgate de {payload.item} confirmado.",
+        "mensagem": f"Resgate de {item} confirmado.",
         "resgate": resgate,
         "usuario": usuario_atualizado,
+        "voucher": {
+            "codigo": codigo,
+            "codigo_voucher": codigo,
+            "status": "VALIDO",
+            "item": item,
+            "custo_ecocoins": custo,
+        },
+    }
+
+
+@app.patch("/api/totens/{totem_id}/status")
+def atualizar_status_totem(totem_id: str, payload: TotemStatusRequest) -> Dict[str, Any]:
+    totem = next(
+        (
+            t
+            for t in db_select("totens")
+            if str(t.get("id")) == str(totem_id) or str(t.get("codigo")) == str(totem_id)
+        ),
+        None,
+    )
+    if totem is None:
+        raise HTTPException(status_code=404, detail=f"Totem {totem_id} não encontrado.")
+
+    online = (
+        payload.online
+        if payload.online is not None
+        else payload.status not in ("MANUTENCAO", "SEM_CONEXAO")
+    )
+    atualizado = db_update(
+        "totens", totem["id"], {"online": bool(online), "atualizado_em": _now()}
+    )
+    return {
+        "mensagem": f"Totem {atualizado.get('codigo')} atualizado para "
+        f"{'online' if online else 'offline'}.",
+        "totem": _formatar_totem(atualizado),
+    }
+
+
+@app.patch("/api/cooperativa/alertas/{alerta_id}")
+def atualizar_alerta(alerta_id: str, payload: AlertaStatusRequest) -> Dict[str, Any]:
+    alerta = next(
+        (a for a in db_select("alertas_cooperativa") if str(a.get("id")) == str(alerta_id)),
+        None,
+    )
+    if alerta is None:
+        raise HTTPException(status_code=404, detail="Alerta não encontrado.")
+
+    patch: Dict[str, Any] = {"status": payload.status}
+    mtr: Optional[Dict[str, Any]] = None
+    totem_resp: Optional[Dict[str, Any]] = None
+
+    if payload.status == "CONCLUIDO":
+        totem = _buscar_totem_opcional(alerta.get("totem_id"))
+        codigo = str(alerta.get("comprovante_codigo") or "")
+        if not codigo:
+            codigo = _gerar_mtr(
+                str(totem.get("codigo") or "TOT") if totem else "TOT",
+                db_select("alertas_cooperativa"),
+            )
+        peso_coletado = (
+            float(totem.get("peso_atual_kg") or 0)
+            if totem
+            else float(alerta.get("peso_coletar_kg") or 0)
+        )
+        patch["comprovante_codigo"] = codigo
+        patch["concluido_em"] = _now()
+        mtr = {
+            "codigo": codigo,
+            "totem": totem.get("codigo") if totem else "",
+            "nome": totem.get("nome") if totem else "",
+            "peso_coletado_kg": round(peso_coletado, 2),
+            "destino": DESTINO_COOPERATIVA,
+            "emitido_em": _now(),
+            "referencia_legal": LEI_REFERENCIA,
+        }
+        if totem is not None:
+            vazio = db_update(
+                "totens", totem["id"], {"peso_atual_kg": 0.0, "atualizado_em": _now()}
+            )
+            totem_resp = _formatar_totem(vazio)
+    elif payload.status == "PENDENTE":
+        patch["concluido_em"] = None
+
+    atualizado = db_update("alertas_cooperativa", alerta["id"], patch)
+    mensagens = {
+        "EM_ROTA": "Alerta enviado à cooperativa.",
+        "CONCLUIDO": "Coleta concluída e MTR emitido.",
+        "PENDENTE": "Alerta reaberto e aguardando coleta.",
+    }
+    resposta: Dict[str, Any] = {
+        "mensagem": mensagens[payload.status],
+        "alerta": atualizado,
+    }
+    if totem_resp is not None:
+        resposta["totem"] = totem_resp
+    if mtr is not None:
+        resposta["mtr"] = mtr
+    return resposta
+
+
+@app.post("/api/cooperativa/coletar/{totem_id}")
+def coletar(totem_id: str) -> Dict[str, Any]:
+    """Compatibilidade com a versão anterior: conclui o alerta pendente do totem."""
+    totem = _buscar_totem(totem_id)
+    pendentes = [
+        a
+        for a in db_select("alertas_cooperativa")
+        if str(a.get("totem_id")) == str(totem["id"])
+        and a.get("status") in STATUS_ALERTA_ATIVOS
+    ]
+    if pendentes:
+        resultado = atualizar_alerta(
+            pendentes[0]["id"], AlertaStatusRequest(status="CONCLUIDO")
+        )
+        return {
+            "mensagem": resultado["mensagem"],
+            "totem": resultado.get("totem"),
+            "comprovante": resultado.get("mtr"),
+            "alertas_concluidos": [resultado["alerta"]],
+        }
+
+    codigo = _gerar_mtr(str(totem.get("codigo") or "TOT"), db_select("alertas_cooperativa"))
+    peso = round(float(totem.get("peso_atual_kg") or 0), 2)
+    vazio = db_update("totens", totem["id"], {"peso_atual_kg": 0.0, "atualizado_em": _now()})
+    return {
+        "mensagem": "Coleta concluída e comprovante de logística reversa emitido.",
+        "totem": _formatar_totem(vazio),
+        "comprovante": {
+            "codigo": codigo,
+            "totem": totem.get("codigo"),
+            "nome": totem.get("nome"),
+            "peso_coletado_kg": peso,
+            "destino": DESTINO_COOPERATIVA,
+            "emitido_em": _now(),
+            "referencia_legal": LEI_REFERENCIA,
+        },
+        "alertas_concluidos": [],
+    }
+
+
+def _registros_sefaz(
+    cpf: Optional[str] = None, totem: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    digitos = _normalizar_cpf(cpf) if cpf else ""
+    totem_filtro = totem.strip().upper() if totem else ""
+    usuarios_por_id = {str(u.get("id")): u for u in db_select("usuarios")}
+    totens_por_id = {str(t.get("id")): t for t in db_select("totens")}
+
+    registros: List[Dict[str, Any]] = []
+    for descarte in sorted(
+        db_select("descartes"),
+        key=lambda item: item.get("criado_em") or "",
+        reverse=True,
+    ):
+        usuario = usuarios_por_id.get(str(descarte.get("usuario_id"))) or {}
+        totem_row = totens_por_id.get(str(descarte.get("totem_id"))) or {}
+        if digitos and _normalizar_cpf(usuario.get("cpf")) != digitos:
+            continue
+        if totem_filtro and totem_filtro not in (
+            str(totem_row.get("codigo") or "").upper(),
+            str(totem_row.get("id") or "").upper(),
+        ):
+            continue
+        registros.append(
+            {
+                "protocolo": str(descarte.get("protocolo") or ""),
+                "data_hora": descarte.get("criado_em") or "",
+                "cpf": _formatar_cpf(usuario.get("cpf")),
+                "usuario": usuario.get("nome") or "",
+                "totem": totem_row.get("codigo") or "",
+                "bairro": totem_row.get("bairro") or "",
+                "categoria": descarte.get("categoria_item") or "",
+                "peso_kg": round(float(descarte.get("peso_kg") or 0), 2),
+                "ecocoins": int(descarte.get("ecocoins_gerados") or 0),
+                "valor_iptu_reais": round(float(descarte.get("valor_iptu_reais") or 0), 2),
+                "lei_referencia": LEI_REFERENCIA,
+            }
+        )
+    return registros
+
+
+@app.get("/api/sefaz/exportar")
+def exportar_sefaz(
+    cpf: Optional[str] = Query(default=None),
+    totem: Optional[str] = Query(default=None),
+    formato: str = Query(default="json"),
+) -> Any:
+    formato_normalizado = formato.strip().lower()
+    if formato_normalizado not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="formato deve ser 'csv' ou 'json'.")
+
+    registros = _registros_sefaz(cpf=cpf, totem=totem)
+    if formato_normalizado == "csv":
+        buffer = io.StringIO(newline="")
+        escritor = csv.DictWriter(buffer, fieldnames=COLUNAS_SEFAZ, extrasaction="ignore")
+        escritor.writeheader()
+        for registro in registros:
+            escritor.writerow(registro)
+        return Response(
+            content="\ufeff" + buffer.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="remessa-sefaz-ecocuiaba.csv"'
+            },
+        )
+
+    return {
+        "gerado_em": _now(),
+        "lei_referencia": LEI_REFERENCIA,
+        "registros": registros,
+        "resumo": {
+            "total_registros": len(registros),
+            "peso_kg_total": round(sum(r["peso_kg"] for r in registros), 2),
+            "ecocoins_total": sum(r["ecocoins"] for r in registros),
+            "valor_iptu_reais_total": round(
+                sum(r["valor_iptu_reais"] for r in registros), 2
+            ),
+        },
     }
 
 

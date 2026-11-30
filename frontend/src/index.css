@@ -7,6 +7,7 @@
   --color-cornflower: #4f7cf6;
   --color-ice: #eaf1ff;
   --color-gold: #f5b82e;
+  --animate-eco-rise: eco-rise 0.32s ease-out both;
 }
 
 * {
@@ -133,4 +134,106 @@ button:disabled {
 
 .eco-spin {
   animation: eco-spin 0.9s linear infinite;
+}
+
+/* Leaflet — identidade visual EcoCuiabá */
+.leaflet-container {
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  background: #eef3f8;
+  z-index: 0;
+}
+
+.leaflet-control-attribution {
+  font-size: 8px !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #0d152e !important;
+}
+
+.leaflet-control-attribution a {
+  color: #2948d8 !important;
+}
+
+.leaflet-control-zoom a {
+  border-radius: 10px !important;
+  color: #0d152e !important;
+}
+
+.eco-pin-wrap {
+  background: transparent;
+  border: 0;
+}
+
+.eco-pin {
+  position: relative;
+  width: 48px;
+  height: 58px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  filter: drop-shadow(0 6px 8px rgba(13, 21, 46, 0.28));
+}
+
+.eco-pin::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 46px;
+  height: 46px;
+  background: var(--pin);
+  border: 3px solid #fff;
+  border-radius: 50% 50% 50% 4px;
+  transform: rotate(-45deg);
+}
+
+.eco-pin span {
+  position: relative;
+  z-index: 2;
+  margin-top: 11px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.eco-pin i {
+  position: absolute;
+  z-index: 3;
+  right: 2px;
+  top: 1px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.eco-popup-wrap .leaflet-popup-content-wrapper {
+  border-radius: 18px;
+  border: 1px solid #dce7fe;
+  box-shadow: 0 12px 28px rgba(13, 21, 46, 0.16);
+}
+
+.eco-popup-wrap .leaflet-popup-content {
+  margin: 12px 14px;
+  width: 230px !important;
+}
+
+.eco-popup-wrap .leaflet-popup-tip {
+  box-shadow: none;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+@supports (padding-bottom: env(safe-area-inset-bottom)) {
+  body {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
