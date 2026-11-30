@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Leaf } from 'lucide-react'
 import {
-  API_URL, LEI_REFERENCIA, STORAGE, api, baixarRemessa, calcularResumo, carregarFila,
-  carregarJson, carregarSessao, dataCurta, estadoInicial, exportarCsv, formatarCpf,
-  gerarId, mascaraCpf, porcentagem, reais, salvarJson, somenteDigitos,
+  API_URL, LEI_REFERENCIA, STORAGE, api, baixarJson, baixarRemessa, calcularResumo,
+  carregarFila, carregarJson, carregarSessao, dataCurta, estadoInicial, exportarCsv,
+  formatarCpf, gerarId, limparToken, mascararCpf, porcentagem, reais, salvarJson,
+  salvarToken, somenteDigitos, tokenAtual,
 } from './lib.js'
 import { Dock, PerfilSwitcher } from './components/base.jsx'
 import HomeView from './components/HomeView.jsx'
@@ -53,6 +54,16 @@ function mesclarAlerta(alertas, gerado) {
   return alertas.map((a) => (chave(a) === alvo || a.totem_codigo === gerado.totem_codigo ? { ...a, ...gerado } : a))
 }
 
+/* O perfil 'prefeitura' do backend é exibido como 'sefaz' no seletor da UI. */
+const perfilParaUi = (perfilUsuario) =>
+  perfilUsuario === 'prefeitura' ? 'sefaz' : (perfilUsuario || 'cidadao')
+const perfilDoUsuario = (perfilUi) => (perfilUi === 'sefaz' ? 'prefeitura' : perfilUi)
+const NOME_PORTAL = {
+  cooperativa: 'Cooperativa',
+  sefaz: 'Prefeitura & SEFAZ',
+  prefeitura: 'Prefeitura & SEFAZ',
+}
+
 export default function App() {
   const [estado, setEstado] = useState(() => {
     const salvo = carregarJson(STORAGE.estado, null)
@@ -60,7 +71,7 @@ export default function App() {
   })
   const [fila, setFila] = useState(carregarFila)
   const [sessao, setSessao] = useState(carregarSessao)
-  const [perfil, setPerfil] = useState('cidadao')
+  const [perfil, setPerfil] = useState(() => perfilParaUi(carregarSessao()?.perfil))
   const [view, setView] = useState('home')
   const [fluxo, setFluxo] = useState(null)
   const [auth, setAuth] = useState(null)
@@ -165,7 +176,26 @@ export default function App() {
     if (window.location.pathname.replace(/\/+$/, '') === '/admin-reset') setAdminAberto(true)
   }, [])
 
+  const abrirAuth = useCallback((modo) => {
+    setAuth({ mensagem: typeof modo === 'string' ? modo : '' })
+  }, [])
+
   const trocarPerfil = useCallback((novoPerfil) => {
+    const atual = sessaoRef.current
+    if (novoPerfil !== 'cidadao') {
+      if (!atual) {
+        abrirAuth(`Entre com sua conta institucional para acessar o portal ${NOME_PORTAL[novoPerfil] || ''}.`)
+        return
+      }
+      const perfilUsuario = perfilDoUsuario(novoPerfil)
+      if ((atual.perfil || 'cidadao') !== perfilUsuario) {
+        abrirAuth(
+          `Sua conta (${atual.perfil || 'cidadao'}) não tem acesso ao portal ${NOME_PORTAL[novoPerfil] || ''}. `
+          + 'Use as credenciais institucionais correspondentes.',
+        )
+        return
+      }
+    }
     setPerfil(novoPerfil)
     setFluxo(null)
     if (novoPerfil === 'cidadao') {
@@ -174,26 +204,39 @@ export default function App() {
     }
     setView('institucional')
     carregarInstitucional()
-  }, [carregarInstitucional])
+  }, [abrirAuth, carregarInstitucional])
 
-  const abrirAuth = useCallback((modo) => {
-    if (modo === 'maria') {
-      entrarRef.current?.({ nome: 'Maria', cpf: '123.456.789-00' })
-      return
+  const aplicarSessao = useCallback(async (usuario, token, mensagem) => {
+    if (token) salvarToken(token)
+    setSessao(usuario)
+    setAuth(null)
+    setPerfil(perfilParaUi(usuario?.perfil))
+    const ehCidadao = (usuario?.perfil || 'cidadao') === 'cidadao'
+    setView(ehCidadao ? 'home' : 'institucional')
+    if (API_URL && ehCidadao) {
+      const painel = await api('/api/dashboard')
+      if (painel.ok) {
+        setEstado((anterior) => ({
+          ...anterior,
+          usuario: { ...anterior.usuario, ...(painel.dados.usuario || {}) },
+          totens: painel.dados.totens?.length ? painel.dados.totens : anterior.totens,
+          descartes: painel.dados.descartes || [],
+          alertas: painel.dados.alertas || anterior.alertas,
+          resgates: painel.dados.resgates || [],
+        }))
+      }
     }
-    setAuth({ mensagem: typeof modo === 'string' ? modo : '' })
-  }, [])
+    if (API_URL && !ehCidadao) await carregarInstitucional()
+    if (mensagem) avisar(mensagem)
+  }, [avisar, carregarInstitucional])
 
-  const entrar = useCallback(async ({ nome, cpf }) => {
-    const digitos = somenteDigitos(cpf)
-    if (digitos.length !== 11) {
-      setAuth({ mensagem: 'Informe um CPF com 11 dígitos.' })
-      return
-    }
-    const cpfFormatado = mascaraCpf(digos)
+  const loginAuth = useCallback(async ({ email, senha }) => {
+    const identificador = String(email || '').trim()
+    if (!identificador || !senha) return { erro: 'Informe e-mail (ou CPF) e senha.' }
     if (!API_URL) {
       const usuarioLocal = {
-        id: gerarId('usuario'), nome: nome.trim(), cpf: cpfFormatado,
+        id: gerarId('usuario'), nome: identificador.split('@')[0],
+        email: identificador, cpf: '***.***.***-**', perfil: 'cidadao',
         ecocoins: 100, meta_iptu_reais: 100, criado_em: new Date().toISOString(),
       }
       setSessao(usuarioLocal)
@@ -201,42 +244,84 @@ export default function App() {
       setAuth(null)
       setPerfil('cidadao')
       setView('home')
-      avisar('Conta criada neste dispositivo.')
-      return
+      avisar('Modo local: sessão restrita a este dispositivo.')
+      return { ok: true }
     }
-    const resposta = await api('/api/usuarios/login', { method: 'POST', body: { nome: nome.trim(), cpf: cpfFormatado } })
+    const resposta = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: identificador, senha },
+      token: '',
+    })
+    if (!resposta.ok) return { erro: resposta.detail || 'E-mail/CPF ou senha incorretos.' }
+    await aplicarSessao(
+      resposta.dados.usuario,
+      resposta.dados.access_token,
+      resposta.dados.mensagem || 'Bem-vindo ao EcoCuiabá.',
+    )
+    return { ok: true }
+  }, [aplicarSessao, avisar])
+
+  const registrar = useCallback(async (dados) => {
+    if (!API_URL) return { erro: 'O cadastro exige conexão com o servidor.' }
+    const resposta = await api('/api/auth/register', {
+      method: 'POST',
+      body: dados,
+      token: '',
+    })
     if (!resposta.ok) {
-      setAuth({ mensagem: resposta.detail ? `Não foi possível entrar: ${resposta.detail}` : 'Não foi possível entrar. Tente novamente.' })
-      return
+      return { erro: resposta.detail || 'Não foi possível criar a conta. Confira os dados.' }
     }
-    const usuario = resposta.dados.usuario
-    setSessao(usuario)
-    setAuth(null)
-    setPerfil('cidadao')
-    setView('home')
-    const painel = await api(`/api/dashboard?usuario_id=${encodeURIComponent(usuario.id)}`)
-    if (painel.ok) {
-      setEstado((anterior) => ({
-        ...anterior,
-        usuario: { ...anterior.usuario, ...(painel.dados.usuario || {}) },
-        totens: painel.dados.totens?.length ? painel.dados.totens : anterior.totens,
-        descartes: painel.dados.descartes || [],
-        alertas: painel.dados.alertas || anterior.alertas,
-        resgates: painel.dados.resgates || [],
-      }))
-    }
-    avisar(resposta.dados.mensagem || 'Bem-vindo ao EcoCuiabá.')
-  }, [avisar])
-  const entrarRef = useRef(entrar)
-  entrarRef.current = entrar
+    await aplicarSessao(
+      resposta.dados.usuario,
+      resposta.dados.access_token,
+      resposta.dados.mensagem || 'Conta criada com sucesso.',
+    )
+    return { ok: true }
+  }, [aplicarSessao])
 
   const sair = useCallback(() => {
+    limparToken()
     setSessao(null)
+    setPerfil('cidadao')
     setVoucherModal(null)
     setComprovanteModal(null)
     setEstado(estadoInicial())
     setView('home')
     avisar('Você saiu da conta.')
+  }, [avisar])
+
+  const exportarDadosLgpd = useCallback(async () => {
+    if (!API_URL) {
+      avisar('A exportação LGPD exige conexão com o servidor.')
+      return
+    }
+    const resposta = await api('/api/lgpd/exportar')
+    if (!resposta.ok) {
+      avisar(resposta.detail || 'Não foi possível exportar seus dados.')
+      return
+    }
+    baixarJson('ecocuiaba-meus-dados-lgpd.json', resposta.dados)
+    avisar('Seus dados pessoais foram exportados em JSON.')
+  }, [avisar])
+
+  const anonimizarConta = useCallback(async () => {
+    if (!API_URL) {
+      avisar('A anonimização exige conexão com o servidor.')
+      return
+    }
+    const resposta = await api('/api/lgpd/excluir-conta?confirmar=true', { method: 'DELETE' })
+    if (!resposta.ok) {
+      avisar(resposta.detail || 'Não foi possível anonimizar a conta.')
+      return
+    }
+    limparToken()
+    setSessao(null)
+    setPerfil('cidadao')
+    setVoucherModal(null)
+    setComprovanteModal(null)
+    setEstado(estadoInicial())
+    setView('home')
+    avisar('Conta anonimizada. Registros contábeis preservados sem dados pessoais.')
   }, [avisar])
 
   const salvarMeta = useCallback(async (valor) => {
@@ -472,13 +557,22 @@ export default function App() {
   }, [avisar, carregarInstitucional])
 
   const exportarRemessa = useCallback(async (filtros = {}) => {
+    const perfilUsuario = sessaoRef.current?.perfil
+    if (perfilUsuario === 'cooperativa') {
+      avisar('A Cooperativa não tem acesso às remessas tributárias da SEFAZ.')
+      return
+    }
     const cpf = filtros.cpf || ''
     const totem = filtros.totem || ''
     const params = { ...(cpf ? { cpf } : {}), ...(totem ? { totem } : {}) }
-    const remota = await baixarRemessa(params)
-    if (remota) {
-      avisar('Remessa SEFAZ exportada em CSV.')
-      return
+    // A remessa oficial só é emitida pela Prefeitura/SEFAZ; o cidadão baixa
+    // os próprios créditos em CSV gerado localmente.
+    if (perfilUsuario === 'prefeitura') {
+      const remota = await baixarRemessa(params)
+      if (remota) {
+        avisar('Remessa SEFAZ exportada em CSV e registrada na auditoria.')
+        return
+      }
     }
     const digitos = somenteDigitos(cpf)
     const linhas = linhasCsvLocais(
@@ -503,28 +597,31 @@ export default function App() {
     localStorage.removeItem(STORAGE.estado)
     localStorage.removeItem(STORAGE.fila)
     localStorage.removeItem(STORAGE.sessao)
+    limparToken()
     setFila([])
     setSessao(null)
+    setPerfil('cidadao')
+    setDadosInstitucionais(null)
     setEstado(estadoInicial())
     setFluxo(null)
     setVoucherModal(null)
     setComprovanteModal(null)
     fecharAdmin()
     if (API_URL) {
-      const resposta = await api('/api/reset', { method: 'POST' })
+      const resposta = await api('/api/reset', { method: 'POST', token: '' })
       if (resposta.ok && resposta.dados?.dashboard) {
         setEstado((anterior) => ({
           ...anterior,
+          usuario: { ...anterior.usuario, ...(resposta.dados.dashboard.usuario || {}) },
           totens: resposta.dados.dashboard.totens || anterior.totens,
           descartes: resposta.dados.dashboard.descartes || [],
           alertas: resposta.dados.dashboard.alertas || [],
           resgates: resposta.dados.dashboard.resgates || [],
         }))
       }
-      carregarInstitucional()
     }
     avisar('Estado base restaurado.')
-  }, [avisar, carregarInstitucional, fecharAdmin])
+  }, [avisar, fecharAdmin])
 
   const registrarCliqueLogo = () => {
     cliquesLogo.current += 1
@@ -538,7 +635,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-white text-[#0D152E]">
-      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md pb-28'}>
+      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md pb-32'}>
         <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-[#DCE7FE] bg-white/95 px-4 py-3 backdrop-blur md:px-6">
           <button
             type="button"
@@ -551,7 +648,7 @@ export default function App() {
             </span>
             <span className="text-[14px] font-extrabold tracking-tight text-[#0D152E]">EcoCuiabá</span>
           </button>
-          <PerfilSwitcher perfil={perfil} onChange={trocarPerfil} />
+          <PerfilSwitcher perfil={perfil} onChange={trocarPerfil} sessaoPerfil={sessao?.perfil || 'cidadao'} />
           {!institucionalAtivo ? (
             <button
               type="button"
@@ -569,6 +666,7 @@ export default function App() {
             <InstitucionalView
               dados={dadosInstitucionais}
               loading={carregandoInstitucional}
+              perfilOperador={perfilDoUsuario(perfil)}
               onAtualizar={carregarInstitucional}
               onAlerta={acionarAlerta}
               onStatusTotem={alterarStatusTotem}
@@ -609,6 +707,8 @@ export default function App() {
                   onSair={sair}
                   onLogin={abrirAuth}
                   onExportar={exportarRemessa}
+                  onExportarLgpd={exportarDadosLgpd}
+                  onAnonimizar={anonimizarConta}
                 />
               ) : null}
             </>
@@ -635,7 +735,8 @@ export default function App() {
       <AuthModal
         aberto={Boolean(auth)}
         onFechar={() => setAuth(null)}
-        onEntrar={entrar}
+        onLogin={loginAuth}
+        onRegistrar={registrar}
         mensagem={auth?.mensagem || ''}
       />
       <MetaModal aberto={metaAberta} onFechar={() => setMetaAberta(false)} metaAtual={sessao?.meta_iptu_reais || 100} onSalvar={salvarMeta} />

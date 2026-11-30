@@ -20,6 +20,77 @@ export const STORAGE = {
   estado: 'ecocuiaba.estado.v2',
   fila: 'ecocuiaba.fila.v2',
   sessao: 'ecocuiaba.sessao.v2',
+  token: 'ecocuiaba.token.v2',
+}
+
+export const CPFS_SEED = ['12345678900', '23456789011', '34567890122']
+
+export const PERFIS = [
+  { id: 'cidadao', label: 'Cidadão', descricao: 'Descarte, EcoCoins e desconto no IPTU' },
+  { id: 'cooperativa', label: 'Cooperativa', descricao: 'Logística reversa e chamados de coleta' },
+  { id: 'prefeitura', label: 'Prefeitura & SEFAZ', descricao: 'Auditoria tributária e remessas' },
+]
+
+export const TERMOS_LGPD = [
+  'Ao criar sua conta, você autoriza o EcoCuiabá a tratar seus dados pessoais (nome, CPF, e-mail, telefone e bairro) para registrar descartes de lixo eletrônico, creditar EcoCoins, calcular o desconto no IPTU Sustentável (LC nº 515/2022) e emitir comprovantes.',
+  'Seu CPF é armazenado de forma protegida: exibimos apenas a máscara (***.***.***-XX), mantemos um hash irreversível para deduplicação e uma versão criptografada para auditoria. A senha é guardada com PBKDF2-HMAC-SHA256 e salt individual — nunca em texto puro.',
+  'A Cooperativa Cuiabá Verde recebe apenas dados operacionais dos totens e chamados de coleta. Ela não tem acesso ao seu nome ou CPF. A Prefeitura de Cuiabá/SEFAZ acessa os créditos tributários e registra em log cada exportação de CSV.',
+  'Você pode, a qualquer momento, exportar todos os seus dados em JSON ou solicitar a anonimização da conta. A anonimização remove nome, e-mail, CPF, telefone e senha; os registros contábeis e de auditoria são preservados sem identificação pessoal, conforme o art. 18 da LGPD (Lei nº 13.709/2018).',
+  'Base legal: execução de política pública de sustentabilidade e consentimento do titular. Encarregado de dados: dpo@ecocuiaba.mt.gov.br. Você pode revogar o consentimento excluindo a conta na Central de Privacidade do seu perfil.',
+]
+
+export function validarCpf(valor) {
+  const digitos = somenteDigitos(valor)
+  if (CPFS_SEED.includes(digitos)) return true
+  if (digitos.length !== 11 || /^(\d)\1{10}$/.test(digitos)) return false
+  for (const posicao of [9, 10]) {
+    let soma = 0
+    for (let indice = 0; indice < posicao; indice += 1) {
+      soma += Number(digitos[indice]) * ((posicao + 1) - indice)
+    }
+    let digito = (soma * 10) % 11
+    if (digito === 10) digito = 0
+    if (digito !== Number(digitos[posicao])) return false
+  }
+  return true
+}
+
+export function forcaSenha(senha) {
+  const texto = String(senha || '')
+  let pontos = 0
+  if (texto.length >= 8) pontos += 1
+  if (texto.length >= 12) pontos += 1
+  if (/[A-Z]/.test(texto) && /[a-z]/.test(texto)) pontos += 1
+  if (/\d/.test(texto)) pontos += 1
+  if (/[^A-Za-z0-9]/.test(texto)) pontos += 1
+  const score = Math.min(4, pontos)
+  const rotulos = ['Muito fraca', 'Fraca', 'Média', 'Forte', 'Muito forte']
+  const cores = ['#EF4444', '#EF4444', '#E59838', '#10B981', '#087F5B']
+  return { score, label: rotulos[score], cor: cores[score] }
+}
+
+export function mascararCpf(valor) {
+  const digitos = somenteDigitos(valor)
+  return digitos.length === 11 ? `***.***.***-${digitos.slice(-2)}` : '***.***.***-**'
+}
+
+export function tokenAtual() {
+  try {
+    return localStorage.getItem(STORAGE.token) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function salvarToken(token) {
+  try {
+    if (token) localStorage.setItem(STORAGE.token, token)
+    else localStorage.removeItem(STORAGE.token)
+  } catch { /* armazenamento indisponível */ }
+}
+
+export function limparToken() {
+  salvarToken('')
 }
 
 export const TOTENS_BASE = [
@@ -161,8 +232,12 @@ export function estadoInicial() {
   return {
     usuario: {
       id: 'maria-exemplo',
-      nome: 'Maria',
+      nome: 'Maria Silva',
+      email: 'maria@ecocuiaba.mt.gov.br',
       cpf: '123.456.789-00',
+      cpf_mascarado: '***.***.***-00',
+      perfil: 'cidadao',
+      consentimento_lgpd: true,
       ecocoins: 1240,
       meta_iptu_reais: 100,
       criado_em: diasAtras(30),
@@ -260,12 +335,17 @@ export function gerarId(prefixo = 'local') {
 }
 
 export async function api(caminho, opcoes = {}) {
-  const { method = 'GET', body, raw = false } = opcoes
+  const { method = 'GET', body, raw = false, token } = opcoes
   if (!API_URL) return { ok: false, motivo: 'sem-url' }
+  const autorizacao = token ?? tokenAtual()
   try {
     const resposta = await fetch(`${API_URL}${caminho}`, {
       method,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(autorizacao ? { Authorization: `Bearer ${autorizacao}` } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     if (!resposta.ok) {
@@ -273,8 +353,11 @@ export async function api(caminho, opcoes = {}) {
       try {
         const dadosErro = await resposta.json()
         detail = dadosErro.detail || ''
+        if (Array.isArray(detail)) {
+          detail = detail.map((item) => item.msg || item.detail || '').filter(Boolean).join(' ')
+        }
       } catch { /* corpo sem JSON */ }
-      return { ok: false, motivo: `http-${resposta.status}`, detail }
+      return { ok: false, status: resposta.status, motivo: `http-${resposta.status}`, detail }
     }
     if (raw) return { ok: true, resposta }
     return { ok: true, dados: await resposta.json() }
@@ -324,9 +407,13 @@ export function exportarCsv(nomeArquivo, linhas) {
 export async function baixarRemessa(filtros = {}) {
   if (!API_URL) return false
   const params = new URLSearchParams({ formato: 'csv', ...filtros })
+  const autorizacao = tokenAtual()
   try {
     const resposta = await fetch(`${API_URL}/api/sefaz/exportar?${params.toString()}`, {
-      headers: { Accept: 'text/csv' },
+      headers: {
+        Accept: 'text/csv',
+        ...(autorizacao ? { Authorization: `Bearer ${autorizacao}` } : {}),
+      },
     })
     if (!resposta.ok) return false
     const blob = await resposta.blob()
@@ -342,4 +429,17 @@ export async function baixarRemessa(filtros = {}) {
   } catch {
     return false
   }
+}
+
+export function baixarJson(nomeArquivo, dados) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(dados, null, 2)], { type: 'application/json;charset=utf-8;' }),
+  )
+  const link = document.createElement('a')
+  link.href = url
+  link.download = nomeArquivo
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

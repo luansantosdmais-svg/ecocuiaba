@@ -10,3 +10,9 @@ services:
         sync: false
       - key: SUPABASE_KEY
         sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CPF_PEPPER
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://ecocuiaba.vercel.app,http://localhost:5173

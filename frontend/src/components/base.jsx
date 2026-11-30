@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Check, ChevronRight, Home, Leaf, Map as MapIcon, Plus, UserRound, Wallet, X } from 'lucide-react'
+import { Check, ChevronRight, Home, Leaf, LockKeyhole, Map as MapIcon, Plus, UserRound, Wallet, X } from 'lucide-react'
 import { CORES, porcentagem, statusDoTotem } from '../lib.js'
 
 export function CoinIcon({ size = 16 }) {
@@ -93,9 +93,14 @@ const PERFIS = [
   { id: 'sefaz', label: 'Prefeitura & SEFAZ', curto: 'Prefeitura & SEFAZ' },
 ]
 
-export function PerfilSwitcher({ perfil, onChange }) {
+export function PerfilSwitcher({ perfil, onChange, sessaoPerfil = 'cidadao' }) {
   const [aberto, setAberto] = useState(false)
   const atual = PERFIS.find((item) => item.id === perfil) || PERFIS[0]
+  const liberado = (item) => {
+    if (item.id === 'cidadao') return true
+    if (item.id === 'cooperativa') return sessaoPerfil === 'cooperativa'
+    return sessaoPerfil === 'prefeitura'
+  }
   return (
     <>
       <div className="hidden items-center rounded-full border border-[#DCE7FE] bg-[#EAF1FF]/70 p-1 md:inline-flex">
@@ -104,8 +109,10 @@ export function PerfilSwitcher({ perfil, onChange }) {
             key={item.id}
             type="button"
             onClick={() => onChange(item.id)}
-            className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
+            title={liberado(item) ? item.label : 'Requer credenciais institucionais'}
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
           >
+            {liberado(item) ? null : <LockKeyhole size={10} className={perfil === item.id ? 'text-white/70' : 'text-[#0D152E]/35'} />}
             {item.label}
           </button>
         ))}
@@ -116,10 +123,11 @@ export function PerfilSwitcher({ perfil, onChange }) {
           onClick={() => setAberto((v) => !v)}
           className="flex items-center gap-1 rounded-full border border-[#DCE7FE] bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#0D152E]"
         >
+          {liberado(atual) ? null : <LockKeyhole size={10} className="text-[#0D152E]/40" />}
           {atual.curto} <ChevronRight size={12} className={`transition ${aberto ? 'rotate-90' : ''}`} />
         </button>
         {aberto ? (
-          <div className="absolute right-0 top-9 z-50 w-48 overflow-hidden rounded-2xl border border-[#DCE7FE] bg-white p-1 shadow-xl">
+          <div className="absolute right-0 top-9 z-50 w-52 overflow-hidden rounded-2xl border border-[#DCE7FE] bg-white p-1 shadow-xl">
             {PERFIS.map((item) => (
               <button
                 key={item.id}
@@ -127,7 +135,11 @@ export function PerfilSwitcher({ perfil, onChange }) {
                 onClick={() => { onChange(item.id); setAberto(false) }}
                 className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[11px] font-bold ${perfil === item.id ? 'bg-[#EAF1FF] text-[#2948D8]' : 'text-[#0D152E]/70'}`}
               >
-                {item.label} {perfil === item.id ? <Check size={13} /> : null}
+                <span className="inline-flex items-center gap-1.5">
+                  {liberado(item) ? null : <LockKeyhole size={10} className="text-[#0D152E]/35" />}
+                  {item.label}
+                </span>
+                {perfil === item.id ? <Check size={13} /> : null}
               </button>
             ))}
           </div>

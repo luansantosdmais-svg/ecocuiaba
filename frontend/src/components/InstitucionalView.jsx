@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity, AlertTriangle, Building2, CheckCircle2, Coins, Download, Leaf,
+  Activity, AlertTriangle, Building2, CheckCircle2, Coins, Download, Leaf, LockKeyhole,
   RefreshCw, Search, ShieldCheck, Truck, Wifi, WifiOff,
 } from 'lucide-react'
 import { CORES, dataCurta, escaparHtml, inteiro, km, porcentagem, reais } from '../lib.js'
@@ -24,10 +24,18 @@ const COR_ALERTA = {
   CONCLUIDO: CORES.verde,
 }
 
-export default function InstitucionalView({ dados, loading, onAtualizar, onAlerta, onStatusTotem, onExportar }) {
-  const [painel, setPainel] = useState('cooperativa')
+export default function InstitucionalView({
+  dados, loading, perfilOperador = 'cooperativa',
+  onAtualizar, onAlerta, onStatusTotem, onExportar,
+}) {
+  const ehPrefeitura = perfilOperador === 'prefeitura'
+  const [painel, setPainel] = useState(ehPrefeitura ? 'sefaz' : 'cooperativa')
   const [filtroCpf, setFiltroCpf] = useState('')
   const [filtroTotem, setFiltroTotem] = useState('')
+
+  useEffect(() => {
+    setPainel(ehPrefeitura ? 'sefaz' : 'cooperativa')
+  }, [ehPrefeitura])
 
   const kpis = dados?.kpis || {}
   const totens = dados?.totens || []
@@ -57,6 +65,10 @@ export default function InstitucionalView({ dados, loading, onAtualizar, onAlert
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-wide text-[#0D152E]/55">
+            {ehPrefeitura ? <ShieldCheck size={12} className="text-[#2948D8]" /> : <LockKeyhole size={12} className="text-[#087F5B]" />}
+            {ehPrefeitura ? 'Perfil Prefeitura & SEFAZ' : 'Perfil Cooperativa'}
+          </span>
           <button
             type="button"
             onClick={() => onAtualizar?.()}
@@ -64,13 +76,15 @@ export default function InstitucionalView({ dados, loading, onAtualizar, onAlert
           >
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Atualizar
           </button>
-          <button
-            type="button"
-            onClick={() => onExportar?.({})}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2948D8] px-3 py-2 text-[10px] font-extrabold text-white"
-          >
-            <Download size={13} /> Exportar Remessa SEFAZ (CSV)
-          </button>
+          {ehPrefeitura ? (
+            <button
+              type="button"
+              onClick={() => onExportar?.({})}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2948D8] px-3 py-2 text-[10px] font-extrabold text-white"
+            >
+              <Download size={13} /> Exportar Remessa SEFAZ (CSV)
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -81,22 +95,32 @@ export default function InstitucionalView({ dados, loading, onAtualizar, onAlert
         <Kpi Icone={Activity} valor={`${kpis.totens_ativos || 0}/${kpis.totens_total || 0}`} rotulo="Totens ativos" cor={CORES.cornflower} />
       </div>
 
-      <div className="mt-6 inline-flex rounded-full border border-[#DCE7FE] bg-[#EAF1FF]/70 p-1">
-        <button
-          type="button"
-          onClick={() => setPainel('cooperativa')}
-          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[11px] font-extrabold ${painel === 'cooperativa' ? 'bg-[#2948D8] text-white' : 'text-[#0D152E]/60'}`}
-        >
-          <Truck size={14} /> Cooperativa (Logística Reversa)
-        </button>
-        <button
-          type="button"
-          onClick={() => setPainel('sefaz')}
-          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[11px] font-extrabold ${painel === 'sefaz' ? 'bg-[#2948D8] text-white' : 'text-[#0D152E]/60'}`}
-        >
-          <ShieldCheck size={14} /> Prefeitura & SEFAZ Cuiabá
-        </button>
-      </div>
+      {ehPrefeitura ? (
+        <div className="mt-6 inline-flex rounded-full border border-[#DCE7FE] bg-[#EAF1FF]/70 p-1">
+          <button
+            type="button"
+            onClick={() => setPainel('cooperativa')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[11px] font-extrabold ${painel === 'cooperativa' ? 'bg-[#2948D8] text-white' : 'text-[#0D152E]/60'}`}
+          >
+            <Truck size={14} /> Cooperativa (Logística Reversa)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPainel('sefaz')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[11px] font-extrabold ${painel === 'sefaz' ? 'bg-[#2948D8] text-white' : 'text-[#0D152E]/60'}`}
+          >
+            <ShieldCheck size={14} /> Prefeitura & SEFAZ Cuiabá
+          </button>
+        </div>
+      ) : (
+        <div className="mt-6 flex flex-wrap items-center gap-2 rounded-2xl border border-[#10B981]/25 bg-[#10B981]/8 px-4 py-3">
+          <ShieldCheck size={15} className="text-[#087F5B]" />
+          <p className="text-[10px] font-bold leading-relaxed text-[#0D152E]/65">
+            Portal da Cooperativa: você vê apenas dados operacionais de totens e chamados de coleta.
+            Nome e CPF dos cidadãos são protegidos pela LGPD e não são exibidos.
+          </p>
+        </div>
+      )}
 
       {painel === 'cooperativa' ? (
         <div className="mt-4 grid gap-4 xl:grid-cols-[1.1fr_.9fr]">

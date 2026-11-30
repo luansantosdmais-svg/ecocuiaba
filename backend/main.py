@@ -13,21 +13,30 @@ em memória.
 
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
+import hmac
 import io
 import os
 import re
+import secrets
+import time
 import unicodedata
 import uuid
+from collections import defaultdict, deque
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+import jwt
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 try:
     from dotenv import load_dotenv
@@ -83,6 +92,47 @@ STATUS_TOTEM_PERMITIDOS = {
 }
 STATUS_ALERTA_PERMITIDOS = {"EM_ROTA", "CONCLUIDO", "PENDENTE"}
 STATUS_ALERTA_ATIVOS = ("PENDENTE", "EM_ROTA")
+
+# ---------------------------------------------------------------------------
+# Segurança / autenticação / LGPD
+# ---------------------------------------------------------------------------
+JWT_ALGORITHM = "HS256"
+JWT_EXP_HOURS = int(os.getenv("JWT_EXP_HOURS", "24"))
+JWT_SECRET = (
+    os.getenv("JWT_SECRET", "").strip()
+    or os.getenv("SECRET_KEY", "").strip()
+    or "ecocuiaba-dev-jwt-secret-2026-mude-em-producao"
+)
+CPF_PEPPER = os.getenv("CPF_PEPPER", "ecocuiaba-lgpd-pepper-v1").strip()
+PBKDF2_ITERACOES = int(os.getenv("PBKDF2_ITERACOES", "260000"))
+SENHA_SEED = "@Eco2026"
+LGPD_VERSAO_TERMOS = "1.0-2026"
+PERFIS_VALIDOS = ("cidadao", "cooperativa", "prefeitura")
+PAPEIS_INSTITUCIONAIS = ("cooperativa", "prefeitura")
+# CPFs dos três usuários de demonstração — isentos da validação matemática.
+CPFS_SEED = {
+    "12345678900": "maria@ecocuiaba.mt.gov.br",
+    "23456789011": "coleta@cooperativa.mt.gov.br",
+    "34567890122": "sefaz@cuiaba.mt.gov.br",
+}
+CAMPOS_PRIVADOS_USUARIO = {
+    "senha_hash",
+    "cpf_hash",
+    "cpf_criptografado",
+    "token_recuperacao",
+}
+CORS_PADRAO = ["https://ecocuiaba.vercel.app", "http://localhost:5173"]
+
+_FERNET = Fernet(
+    base64.urlsafe_b64encode(
+        hashlib.sha256(f"{JWT_SECRET}:ecocuiaba-cpf".encode("utf-8")).digest()
+    )
+)
+
+RATE_LIMIT_JANELA_SEGUNDOS = 60
+RATE_LIMIT_MAX_REQUESTS = 30
+_RATE_LIMIT: Dict[str, Deque[float]] = defaultdict(deque)
+
 COLUNAS_SEFAZ = [
     "protocolo",
     "data_hora",
@@ -121,6 +171,123 @@ def _formatar_cpf(valor: Any) -> str:
     if len(digitos) == 11:
         return f"{digitos[:3]}.{digitos[3:6]}.{digitos[6:9]}-{digitos[9:]}"
     return str(valor or "")
+
+
+def _cpf_mascarado(valor: Any) -> str:
+    digitos = _normalizar_cpf(valor)
+    if len(digitos) != 11:
+        return "***.***.***-**"
+    return f"***.***.***-{digitos[-2:]}"
+
+
+def _cpf_hash(valor: Any) -> str:
+    digitos = _normalizar_cpf(valor)
+    if not digitos:
+        return ""
+    return hashlib.sha256(f"{digitos}{CPF_PEPPER}".encode("utf-8")).hexdigest()
+
+
+def _cpf_criptografado(valor: Any) -> str:
+    digitos = _normalizar_cpf(valor)
+    if not digitos:
+        return ""
+    try:
+        return _FERNET.encrypt(digitos.encode("utf-8")).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _cpf_valido(valor: Any) -> bool:
+    """Validação matemática real dos dígitos verificadores do CPF.
+
+    Os três CPFs de demonstração são aceitos por contrato do produto, mesmo
+    sem passar no cálculo, para permitir a apresentação das contas seed.
+    """
+    digitos = _normalizar_cpf(valor)
+    if digitos in CPFS_SEED:
+        return True
+    if len(digitos) != 11 or len(set(digitos)) == 1:
+        return False
+    try:
+        numeros = [int(digito) for digito in digitos]
+    except ValueError:
+        return False
+    for posicao in (9, 10):
+        soma = sum(
+            numeros[indice] * ((posicao + 1) - indice)
+            for indice in range(posicao)
+        )
+        digito = (soma * 10) % 11
+        if digito == 10:
+            digito = 0
+        if digito != numeros[posicao]:
+            return False
+    return True
+
+
+def _hash_senha(senha: str, salt: Optional[str] = None) -> str:
+    salt_hex = salt or secrets.token_hex(16)
+    derivada = hashlib.pbkdf2_hmac(
+        "sha256",
+        str(senha).encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        PBKDF2_ITERACOES,
+    )
+    return f"pbkdf2_sha256${PBKDF2_ITERACOES}${salt_hex}${derivada.hex()}"
+
+
+def _verificar_senha(senha: str, armazenado: Any) -> bool:
+    texto = str(armazenado or "")
+    partes = texto.split("$")
+    if len(partes) != 4 or partes[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iteracoes = int(partes[1])
+        salt = bytes.fromhex(partes[2])
+        esperado = bytes.fromhex(partes[3])
+    except ValueError:
+        return False
+    calculado = hashlib.pbkdf2_hmac(
+        "sha256", str(senha).encode("utf-8"), salt, iteracoes
+    )
+    return hmac.compare_digest(calculado, esperado)
+
+
+def _usuario_publico(usuario: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not usuario:
+        return {}
+    publico = {
+        chave: valor
+        for chave, valor in deepcopy(usuario).items()
+        if chave not in CAMPOS_PRIVADOS_USUARIO
+    }
+    publico["cpf"] = _formatar_cpf(publico.get("cpf"))
+    publico.setdefault("cpf_mascarado", _cpf_mascarado(publico.get("cpf")))
+    return publico
+
+
+def _criar_token(usuario: Dict[str, Any]) -> Tuple[str, str]:
+    emitido = _agora_dt()
+    expira = emitido + timedelta(hours=JWT_EXP_HOURS)
+    payload = {
+        "sub": str(usuario.get("id")),
+        "perfil": str(usuario.get("perfil") or "cidadao"),
+        "nome": str(usuario.get("nome") or ""),
+        "email": str(usuario.get("email") or ""),
+        "iat": int(emitido.timestamp()),
+        "exp": int(expira.timestamp()),
+    }
+    token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return token, expira.isoformat()
+
+
+def _decodificar_token(token: str) -> Dict[str, Any]:
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Sessão expirada. Entre novamente.")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Token de acesso inválido.")
 
 
 def _percentual(peso: float, capacidade: float) -> int:
@@ -400,21 +567,77 @@ def _seed_memoria() -> Dict[str, List[Dict[str, Any]]]:
         }
     ]
 
+    consentimento = (agora - timedelta(days=120)).isoformat()
+    usuarios = [
+        {
+            "id": usuario_id,
+            "nome": "Maria Silva",
+            "email": "maria@ecocuiaba.mt.gov.br",
+            "cpf": "123.456.789-00",
+            "cpf_mascarado": _cpf_mascarado("123.456.789-00"),
+            "cpf_hash": _cpf_hash("123.456.789-00"),
+            "cpf_criptografado": _cpf_criptografado("123.456.789-00"),
+            "senha_hash": _hash_senha(SENHA_SEED, "b5f1c2d3e4a5968778695a4b3c2d1e0f"),
+            "perfil": "cidadao",
+            "telefone": None,
+            "bairro": "Centro Sul",
+            "consentimento_lgpd": True,
+            "consentimento_em": consentimento,
+            "ativo": True,
+            "ecocoins": 1240,
+            "meta_iptu_reais": 100.0,
+            "criado_em": consentimento,
+            "atualizado_em": agora.isoformat(),
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "nome": "Cooperativa Cuiabá Verde",
+            "email": "coleta@cooperativa.mt.gov.br",
+            "cpf": "234.567.890-11",
+            "cpf_mascarado": _cpf_mascarado("234.567.890-11"),
+            "cpf_hash": _cpf_hash("234.567.890-11"),
+            "cpf_criptografado": _cpf_criptografado("234.567.890-11"),
+            "senha_hash": _hash_senha(SENHA_SEED, "c6a2d4e8f0b1357913579bdf2468ace0"),
+            "perfil": "cooperativa",
+            "telefone": None,
+            "bairro": "Cuiabá",
+            "consentimento_lgpd": True,
+            "consentimento_em": consentimento,
+            "ativo": True,
+            "ecocoins": 0,
+            "meta_iptu_reais": 0.0,
+            "criado_em": consentimento,
+            "atualizado_em": agora.isoformat(),
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "nome": "Auditoria SEFAZ Cuiabá",
+            "email": "sefaz@cuiaba.mt.gov.br",
+            "cpf": "345.678.901-22",
+            "cpf_mascarado": _cpf_mascarado("345.678.901-22"),
+            "cpf_hash": _cpf_hash("345.678.901-22"),
+            "cpf_criptografado": _cpf_criptografado("345.678.901-22"),
+            "senha_hash": _hash_senha(SENHA_SEED, "d7b3e5f901c2468a2468ace013579bdf"),
+            "perfil": "prefeitura",
+            "telefone": None,
+            "bairro": "Cuiabá",
+            "consentimento_lgpd": True,
+            "consentimento_em": consentimento,
+            "ativo": True,
+            "ecocoins": 0,
+            "meta_iptu_reais": 0.0,
+            "criado_em": consentimento,
+            "atualizado_em": agora.isoformat(),
+        },
+    ]
+
     return {
-        "usuarios": [
-            {
-                "id": usuario_id,
-                "nome": "Maria",
-                "cpf": "123.456.789-00",
-                "ecocoins": 1240,
-                "meta_iptu_reais": 100.0,
-                "criado_em": (agora - timedelta(days=120)).isoformat(),
-            }
-        ],
+        "usuarios": usuarios,
         "totens": totens,
         "descartes": descartes,
         "alertas_cooperativa": alertas,
         "resgates": [],
+        "audit_logs": [],
     }
 
 
@@ -563,6 +786,129 @@ def db_delete(table: str, row_id: str) -> Optional[Dict[str, Any]]:
     if remoto is not None:
         return deepcopy(remoto[0]) if remoto else removido
     return deepcopy(removido)
+
+
+def _achar_usuario_por_email(email: Any) -> Optional[Dict[str, Any]]:
+    alvo = str(email or "").strip().lower()
+    if not alvo:
+        return None
+    return next(
+        (
+            usuario
+            for usuario in db_select("usuarios")
+            if str(usuario.get("email") or "").strip().lower() == alvo
+        ),
+        None,
+    )
+
+
+def _achar_usuario_por_cpf(cpf: Any) -> Optional[Dict[str, Any]]:
+    digitos = _normalizar_cpf(cpf)
+    if not digitos:
+        return None
+    return next(
+        (
+            usuario
+            for usuario in db_select("usuarios")
+            if _normalizar_cpf(usuario.get("cpf")) == digitos
+        ),
+        None,
+    )
+
+
+def _dados_pessoais_completos(cpf: Any, email: Any = None) -> Dict[str, Any]:
+    digitos = _normalizar_cpf(cpf)
+    return {
+        "cpf": _formatar_cpf(digitos),
+        "cpf_mascarado": _cpf_mascarado(digitos),
+        "cpf_hash": _cpf_hash(digitos),
+        "cpf_criptografado": _cpf_criptografado(digitos),
+        "email": str(email or "").strip().lower() or None,
+        "atualizado_em": _now(),
+    }
+
+
+def _garantir_contas_seed() -> None:
+    """Cria/repara as três contas de demonstração sem apagar dados reais.
+
+    Executado na inicialização da API e no reset. Também faz backfill das
+    colunas de privacidade em usuários legados criados antes da migração.
+    """
+    seed = _seed_memoria()
+    for semente in seed["usuarios"]:
+        existente = _achar_usuario_por_cpf(semente["cpf"]) or _achar_usuario_por_email(
+            semente["email"]
+        )
+        if existente is None:
+            db_insert("usuarios", deepcopy(semente))
+            continue
+        patch = {
+            "nome": semente["nome"],
+            "email": existente.get("email") or semente["email"],
+            "perfil": semente["perfil"],
+            "ativo": True,
+            "consentimento_lgpd": True,
+            "consentimento_em": existente.get("consentimento_em")
+            or semente["consentimento_em"],
+            "consentimento_versao": LGPD_VERSAO_TERMOS,
+            **_dados_pessoais_completos(semente["cpf"], semente["email"]),
+        }
+        if not existing_senha(existente):
+            patch["senha_hash"] = semente["senha_hash"]
+        if _normalizar_cpf(existente.get("cpf")) == "12345678900":
+            patch["ecocoins"] = max(int(existente.get("ecocoins") or 0), 1240)
+            patch["meta_iptu_reais"] = float(existente.get("meta_iptu_reais") or 100.0)
+        db_update("usuarios", existente["id"], patch)
+
+    # Backfill de privacidade para qualquer outro titular já cadastrado.
+    for usuario in db_select("usuarios"):
+        if str(usuario.get("perfil") or "") not in PERFIS_VALIDOS:
+            db_update("usuarios", usuario["id"], {"perfil": "cidadao"})
+        if not usuario.get("cpf_hash") or not usuario.get("cpf_mascarado"):
+            db_update(
+                "usuarios",
+                usuario["id"],
+                _dados_pessoais_completos(usuario.get("cpf"), usuario.get("email")),
+            )
+        if "ativo" not in usuario:
+            db_update("usuarios", usuario["id"], {"ativo": True})
+
+
+def existing_senha(usuario: Dict[str, Any]) -> bool:
+    return bool(str(usuario.get("senha_hash") or "").strip())
+
+
+def _registrar_auditoria(
+    usuario: Optional[Dict[str, Any]],
+    acao: str,
+    detalhes: Optional[Dict[str, Any]] = None,
+    request: Optional[Request] = None,
+    perfil: Optional[str] = None,
+) -> None:
+    registro = {
+        "id": str(uuid.uuid4()),
+        "usuario_id": str(usuario.get("id")) if usuario else None,
+        "perfil": perfil or (str(usuario.get("perfil")) if usuario else None),
+        "acao": acao,
+        "detalhes": deepcopy(detalhes or {}),
+        "ip_origem": _ip_requisicao(request),
+        "criado_em": _now(),
+    }
+    try:
+        db_insert("audit_logs", registro)
+    except Exception:
+        # Auditoria nunca deve derrubar o fluxo principal.
+        pass
+
+
+def _ip_requisicao(request: Optional[Request]) -> str:
+    if request is None:
+        return "desconhecido"
+    encaminhado = request.headers.get("x-forwarded-for", "")
+    if encaminhado:
+        return encaminhado.split(",")[0].strip()[:64]
+    cliente = getattr(request, "client", None)
+    return str(getattr(cliente, "host", "desconhecido"))[:64]
 
 
 def _gerar_protocolo(existentes: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -756,6 +1102,8 @@ class LoginRequest(ConfigPadrao):
 class UsuarioPatchRequest(ConfigPadrao):
     nome: Optional[str] = None
     meta_iptu_reais: Optional[float] = None
+    telefone: Optional[str] = None
+    bairro: Optional[str] = None
 
     @field_validator("nome")
     @classmethod
@@ -773,6 +1121,93 @@ class UsuarioPatchRequest(ConfigPadrao):
         if valor is not None and valor < 0:
             raise ValueError("meta_iptu_reais não pode ser negativa.")
         return valor
+
+    @field_validator("telefone", "bairro")
+    @classmethod
+    def limpar_opcionais(cls, valor: Optional[str]) -> Optional[str]:
+        if valor is None:
+            return None
+        limpo = valor.strip()
+        return limpo or None
+
+
+class RegistroRequest(ConfigPadrao):
+    nome: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    cpf: str = Field(min_length=11, max_length=20)
+    senha: str = Field(min_length=8, max_length=128)
+    perfil: str = Field(default="cidadao")
+    telefone: Optional[str] = Field(default=None, max_length=30)
+    bairro: Optional[str] = Field(default=None, max_length=120)
+    consentimento_lgpd: bool = False
+
+    @field_validator("nome")
+    @classmethod
+    def validar_nome_registro(cls, valor: str) -> str:
+        limpo = valor.strip()
+        if len(limpo) < 2:
+            raise ValueError("Informe o nome completo.")
+        return limpo
+
+    @field_validator("email")
+    @classmethod
+    def normalizar_email(cls, valor: Any) -> str:
+        return str(valor).strip().lower()
+
+    @field_validator("cpf")
+    @classmethod
+    def validar_cpf_registro(cls, valor: str) -> str:
+        digitos = _normalizar_cpf(valor)
+        if not _cpf_valido(digitos):
+            raise ValueError("CPF inválido. Confira os 11 dígitos.")
+        return _formatar_cpf(digitos)
+
+    @field_validator("senha")
+    @classmethod
+    def validar_senha_registro(cls, valor: str) -> str:
+        if len(valor) < 8:
+            raise ValueError("A senha deve ter pelo menos 8 caracteres.")
+        if not re.search(r"[A-Za-z]", valor) or not re.search(r"\d", valor):
+            raise ValueError("A senha deve combinar letras e números.")
+        return valor
+
+    @field_validator("perfil")
+    @classmethod
+    def validar_perfil_registro(cls, valor: str) -> str:
+        limpo = str(valor or "cidadao").strip().lower()
+        if limpo in ("sefaz", "prefeitura_sefaz", "auditoria"):
+            limpo = "prefeitura"
+        if limpo not in PERFIS_VALIDOS:
+            raise ValueError("Perfil inválido. Use cidadao, cooperativa ou prefeitura.")
+        return limpo
+
+    @field_validator("telefone", "bairro")
+    @classmethod
+    def limpar_opcionais(cls, valor: Optional[str]) -> Optional[str]:
+        if valor is None:
+            return None
+        limpo = valor.strip()
+        return limpo or None
+
+    @model_validator(mode="after")
+    def exigir_consentimento(self) -> "RegistroRequest":
+        if not self.consentimento_lgpd:
+            raise ValueError(
+                "É obrigatório aceitar os Termos de Uso e a Política de Privacidade (LGPD)."
+            )
+        return self
+
+
+class LoginAuthRequest(ConfigPadrao):
+    email: Optional[str] = None
+    cpf: Optional[str] = None
+    senha: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def exigir_identificador(self) -> "LoginAuthRequest":
+        if not (self.email or self.cpf):
+            raise ValueError("Informe e-mail ou CPF para entrar.")
+        return self
 
 
 class ItemDescarte(ConfigPadrao):
@@ -909,20 +1344,124 @@ def _item_catalogo(item: str) -> tuple[str, int]:
     )
 
 
+_garantir_contas_seed()
+
 app = FastAPI(
     title="EcoCuiabá API",
     description=f"Descarte inteligente de lixo eletrônico — {LEI_REFERENCIA}",
-    version="2.0.0",
+    version="3.0.0",
 )
 
-origins = [origem.strip() for origem in os.getenv("CORS_ORIGINS", "*").split(",") if origem.strip()]
+origins = [
+    origem.strip()
+    for origem in os.getenv("CORS_ORIGINS", ",".join(CORS_PADRAO)).split(",")
+    if origem.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins or ["*"],
+    allow_origins=origins or CORS_PADRAO,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def blindagem_http(request: Request, call_next):
+    """Rate limit, headers de segurança e resposta 429 padronizada."""
+    caminho = request.url.path
+    if request.method != "OPTIONS" and (
+        caminho.startswith("/api/auth/") or caminho == "/api/descartar"
+    ):
+        ip = _ip_requisicao(request)
+        agora = time.monotonic()
+        fila = _RATE_LIMIT[ip]
+        while fila and agora - fila[0] >= RATE_LIMIT_JANELA_SEGUNDOS:
+            fila.popleft()
+        if len(fila) >= RATE_LIMIT_MAX_REQUESTS:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "Muitas requisições. Aguarde um minuto e tente novamente."
+                },
+                headers={
+                    "Retry-After": str(RATE_LIMIT_JANELA_SEGUNDOS),
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+        fila.append(agora)
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self)")
+    return response
+
+
+security = HTTPBearer(auto_error=False)
+
+
+def get_current_user_optional(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> Optional[Dict[str, Any]]:
+    if credentials is None or not credentials.credentials:
+        return None
+    payload = _decodificar_token(credentials.credentials)
+    usuario = next(
+        (
+            item
+            for item in db_select("usuarios")
+            if str(item.get("id")) == str(payload.get("sub"))
+        ),
+        None,
+    )
+    if usuario is None or usuario.get("ativo") is False:
+        raise HTTPException(status_code=401, detail="Conta inativa ou não encontrada.")
+    return usuario
+
+
+def get_current_user(
+    usuario: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    if usuario is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Autenticação obrigatória. Envie o token Bearer.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return usuario
+
+
+def require_role(papeis: List[str]):
+    permitidos = tuple(papeis)
+
+    def dependencia(
+        request: Request,
+        usuario: Dict[str, Any] = Depends(get_current_user),
+    ) -> Dict[str, Any]:
+        perfil = str(usuario.get("perfil") or "cidadao")
+        if perfil not in permitidos:
+            _registrar_auditoria(
+                usuario,
+                "ACESSO_NEGADO",
+                {
+                    "rota": request.url.path,
+                    "metodo": request.method,
+                    "perfil_exigido": list(permitidos),
+                },
+                request,
+                perfil=perfil,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Seu perfil não tem permissão para acessar este recurso.",
+            )
+        return usuario
+
+    return dependencia
 
 
 @app.get("/")
@@ -936,63 +1475,310 @@ def healthcheck() -> Dict[str, Any]:
     }
 
 
-@app.post("/api/usuarios/login")
-def login(payload: LoginRequest) -> Dict[str, Any]:
-    digitos = _normalizar_cpf(payload.cpf)
-    if len(digitos) != 11:
-        raise HTTPException(status_code=400, detail="CPF inválido: informe os 11 dígitos.")
+@app.post("/api/auth/register")
+def registrar_usuario(payload: RegistroRequest, request: Request) -> Dict[str, Any]:
+    if _achar_usuario_por_email(payload.email) is not None:
+        raise HTTPException(status_code=409, detail="Já existe uma conta com este e-mail.")
+    if _achar_usuario_por_cpf(payload.cpf) is not None:
+        raise HTTPException(status_code=409, detail="Já existe uma conta com este CPF.")
 
-    existente = next(
-        (u for u in db_select("usuarios") if _normalizar_cpf(u.get("cpf")) == digitos),
-        None,
-    )
-    if existente is not None:
-        return {"mensagem": "Login realizado com sucesso.", "usuario": existente}
-
+    agora = _now()
+    dados_cpf = _dados_pessoais_completos(payload.cpf, payload.email)
     usuario = db_insert(
         "usuarios",
         {
             "id": str(uuid.uuid4()),
             "nome": payload.nome,
-            "cpf": _formatar_cpf(digitos),
-            "ecocoins": 100,
-            "meta_iptu_reais": 100.0,
-            "criado_em": _now(),
+            "email": payload.email,
+            "cpf": dados_cpf["cpf"],
+            "cpf_mascarado": dados_cpf["cpf_mascarado"],
+            "cpf_hash": dados_cpf["cpf_hash"],
+            "cpf_criptografado": dados_cpf["cpf_criptografado"],
+            "senha_hash": _hash_senha(payload.senha),
+            "perfil": payload.perfil,
+            "telefone": payload.telefone,
+            "bairro": payload.bairro,
+            "consentimento_lgpd": True,
+            "consentimento_em": agora,
+            "consentimento_versao": LGPD_VERSAO_TERMOS,
+            "ativo": True,
+            "ecocoins": 100 if payload.perfil == "cidadao" else 0,
+            "meta_iptu_reais": 100.0 if payload.perfil == "cidadao" else 0.0,
+            "criado_em": agora,
+            "atualizado_em": agora,
         },
     )
+    token, expira_em = _criar_token(usuario)
+    _registrar_auditoria(
+        usuario,
+        "CADASTRO",
+        {"perfil": payload.perfil, "consentimento_versao": LGPD_VERSAO_TERMOS},
+        request,
+    )
     return {
-        "mensagem": "Usuário criado com 100 EcoCoins de bônus e meta de R$ 100,00.",
-        "usuario": usuario,
+        "mensagem": "Conta criada com sucesso. Consentimento LGPD registrado.",
+        "access_token": token,
+        "token_type": "bearer",
+        "expira_em": expira_em,
+        "usuario": _usuario_publico(usuario),
     }
 
 
+@app.post("/api/auth/login")
+def login_jwt(payload: LoginAuthRequest, request: Request) -> Dict[str, Any]:
+    usuario: Optional[Dict[str, Any]] = None
+    if payload.email:
+        if "@" in payload.email:
+            usuario = _achar_usuario_por_email(payload.email)
+        else:
+            usuario = _achar_usuario_por_cpf(payload.email)
+    if usuario is None and payload.cpf:
+        usuario = _achar_usuario_por_cpf(payload.cpf)
+
+    if usuario is None:
+        _registrar_auditoria(
+            None,
+            "LOGIN_FALHA",
+            {"identificador": (payload.email or "CPF informado")[:80]},
+            request,
+        )
+        raise HTTPException(status_code=401, detail="E-mail/CPF ou senha incorretos.")
+
+    if usuario.get("ativo") is False:
+        raise HTTPException(status_code=403, detail="Conta inativa. Procure o suporte.")
+
+    if not _verificar_senha(payload.senha, usuario.get("senha_hash")):
+        _registrar_auditoria(
+            usuario, "LOGIN_FALHA", {"motivo": "senha_incorreta"}, request
+        )
+        raise HTTPException(status_code=401, detail="E-mail/CPF ou senha incorretos.")
+
+    token, expira_em = _criar_token(usuario)
+    _registrar_auditoria(
+        usuario,
+        "LOGIN",
+        {"perfil": usuario.get("perfil")},
+        request,
+    )
+    return {
+        "mensagem": f"Bem-vindo(a), {usuario.get('nome') or 'titular'}.",
+        "access_token": token,
+        "token_type": "bearer",
+        "expira_em": expira_em,
+        "usuario": _usuario_publico(usuario),
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(usuario: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    descartes = [
+        item
+        for item in db_select("descartes")
+        if str(item.get("usuario_id")) == str(usuario.get("id"))
+    ]
+    resgates = [
+        item
+        for item in db_select("resgates")
+        if str(item.get("usuario_id")) == str(usuario.get("id"))
+    ]
+    return {
+        "usuario": _usuario_publico(usuario),
+        "consentimento": {
+            "aceito": bool(usuario.get("consentimento_lgpd")),
+            "em": usuario.get("consentimento_em"),
+            "versao": usuario.get("consentimento_versao") or LGPD_VERSAO_TERMOS,
+        },
+        "resumo": _resumo(
+            usuario,
+            descartes,
+            [
+                alerta
+                for alerta in db_select("alertas_cooperativa")
+                if alerta.get("status") in STATUS_ALERTA_ATIVOS
+            ],
+            _totens_formatados(),
+        ),
+        "total_descartes": len(descartes),
+        "total_resgates": len(resgates),
+        "lei_referencia": LEI_REFERENCIA,
+    }
+
+
+@app.get("/api/lgpd/exportar")
+def exportar_dados_lgpd(
+    response: Response,
+    request: Request,
+    usuario: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    uid = str(usuario.get("id"))
+    descartes = [
+        deepcopy(item)
+        for item in db_select("descartes")
+        if str(item.get("usuario_id")) == uid
+    ]
+    resgates = [
+        deepcopy(item)
+        for item in db_select("resgates")
+        if str(item.get("usuario_id")) == uid
+    ]
+    auditoria = [
+        deepcopy(item)
+        for item in db_select("audit_logs")
+        if str(item.get("usuario_id")) == uid
+    ]
+    _registrar_auditoria(
+        usuario,
+        "EXPORTACAO_LGPD",
+        {"descartes": len(descartes), "resgates": len(resgates)},
+        request,
+    )
+    response.headers["Content-Disposition"] = (
+        'attachment; filename="ecocuiaba-meus-dados-lgpd.json"'
+    )
+    return {
+        "gerado_em": _now(),
+        "aviso": "Exportação de dados pessoais conforme art. 18 da LGPD (Lei 13.709/2018).",
+        "titular": _usuario_publico(usuario),
+        "consentimento": {
+            "aceito": bool(usuario.get("consentimento_lgpd")),
+            "em": usuario.get("consentimento_em"),
+            "versao": usuario.get("consentimento_versao") or LGPD_VERSAO_TERMOS,
+        },
+        "descartes": descartes,
+        "resgates": resgates,
+        "auditoria": auditoria,
+        "lei_referencia": LEI_REFERENCIA,
+    }
+
+
+@app.delete("/api/lgpd/excluir-conta")
+def excluir_conta_lgpd(
+    request: Request,
+    confirmar: bool = Query(default=False),
+    usuario: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    if not confirmar:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmação obrigatória. Envie ?confirmar=true para anonimizar a conta.",
+        )
+    _registrar_auditoria(
+        usuario,
+        "SOLICITACAO_EXCLUSAO_LGPD",
+        {"perfil": usuario.get("perfil")},
+        request,
+    )
+    anonimo = db_update(
+        "usuarios",
+        usuario["id"],
+        {
+            "nome": "Titular anonimizado",
+            "email": None,
+            "cpf": f"ANON-{uuid.uuid4().hex[:16]}",
+            "cpf_mascarado": "***.***.***-**",
+            "cpf_hash": None,
+            "cpf_criptografado": None,
+            "senha_hash": None,
+            "telefone": None,
+            "bairro": None,
+            "consentimento_lgpd": False,
+            "ativo": False,
+            "anonimizado_em": _now(),
+            "atualizado_em": _now(),
+        },
+    )
+    _registrar_auditoria(
+        anonimo,
+        "CONTA_ANONIMIZADA_LGPD",
+        {"direito": "art. 18, IV e VI da LGPD"},
+        request,
+        perfil=usuario.get("perfil"),
+    )
+    return {
+        "mensagem": "Conta anonimizada com sucesso. Os registros de auditoria foram preservados.",
+        "anonimizado_em": anonimo.get("anonimizado_em"),
+        "usuario": _usuario_publico(anonimo),
+    }
+
+
+@app.post("/api/usuarios/login")
+def login_legado(payload: LoginRequest) -> Dict[str, Any]:
+    """Fluxo antigo (nome + CPF, sem senha) desativado por segurança.
+
+    Mantido apenas para responder de forma explícita a clientes antigos.
+    """
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Este fluxo foi desativado. Use POST /api/auth/login com e-mail (ou CPF) "
+            "e senha, ou POST /api/auth/register para criar sua conta."
+        ),
+    )
+
+
 @app.patch("/api/usuarios/{usuario_id}")
-def atualizar_usuario(usuario_id: str, payload: UsuarioPatchRequest) -> Dict[str, Any]:
+def atualizar_usuario(
+    usuario_id: str,
+    payload: UsuarioPatchRequest,
+    request: Request,
+    autenticado: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
     usuario = next(
         (u for u in db_select("usuarios") if str(u.get("id")) == str(usuario_id)), None
     )
     if usuario is None:
         raise HTTPException(status_code=404, detail="Usuário não encontrado.")
 
+    if (
+        str(autenticado.get("id")) != str(usuario_id)
+        and autenticado.get("perfil") != "prefeitura"
+    ):
+        raise HTTPException(status_code=403, detail="Você só pode alterar o próprio perfil.")
+
     patch: Dict[str, Any] = {}
     if payload.nome is not None:
         patch["nome"] = payload.nome
     if payload.meta_iptu_reais is not None:
         patch["meta_iptu_reais"] = round(float(payload.meta_iptu_reais), 2)
+    if payload.telefone is not None:
+        patch["telefone"] = payload.telefone
+    if payload.bairro is not None:
+        patch["bairro"] = payload.bairro
     if not patch:
-        return {"mensagem": "Nenhuma alteração informada.", "usuario": usuario}
+        return {
+            "mensagem": "Nenhuma alteração informada.",
+            "usuario": _usuario_publico(usuario),
+        }
 
+    patch["atualizado_em"] = _now()
     atualizado = db_update("usuarios", usuario["id"], patch)
-    return {"mensagem": "Perfil atualizado com sucesso.", "usuario": atualizado}
+    _registrar_auditoria(
+        autenticado,
+        "PERFIL_ATUALIZADO",
+        {"campos": sorted(patch.keys())},
+        request,
+    )
+    return {
+        "mensagem": "Perfil atualizado com sucesso.",
+        "usuario": _usuario_publico(atualizado),
+    }
 
 
 @app.get("/api/dashboard")
 def dashboard(
     usuario_id: Optional[str] = Query(default=None),
     cpf: Optional[str] = Query(default=None),
+    autenticado: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
 ) -> Dict[str, Any]:
-    usuario = _usuario_por_id_ou_cpf(usuario_id=usuario_id, cpf=cpf, obrigatorio=False)
-    filtrado = bool(usuario_id or cpf) and usuario is not None
+    if autenticado is not None:
+        # O token manda: nunca é possível ler o painel de outro titular.
+        usuario = autenticado
+        filtrado = True
+    else:
+        usuario = _usuario_por_id_ou_cpf(
+            usuario_id=usuario_id, cpf=cpf, obrigatorio=False
+        )
+        filtrado = bool(usuario_id or cpf) and usuario is not None
     if usuario is None:
         usuario = _usuario_principal()
     uid = str(usuario.get("id")) if usuario else ""
@@ -1028,10 +1814,17 @@ def dashboard(
         reverse=True,
     )
 
+    descartes_publicos = []
+    for descarte in descartes:
+        linha = deepcopy(descarte)
+        linha.setdefault("cpf", _formatar_cpf(usuario.get("cpf")))
+        linha.setdefault("usuario_nome", usuario.get("nome") or "")
+        descartes_publicos.append(linha)
+
     return {
-        "usuario": usuario,
+        "usuario": _usuario_publico(usuario),
         "totens": totens,
-        "descartes": descartes,
+        "descartes": descartes_publicos,
         "alertas": alertas,
         "resgates": resgates,
         "catalogo_resgates": CATALOGO_RESGATES,
@@ -1042,7 +1835,10 @@ def dashboard(
 
 
 @app.get("/api/institucional")
-def institucional() -> Dict[str, Any]:
+def institucional(
+    operador: Dict[str, Any] = Depends(require_role(list(PAPEIS_INSTITUCIONAIS))),
+) -> Dict[str, Any]:
+    perfil_operador = str(operador.get("perfil") or "")
     usuarios = db_select("usuarios")
     totens = _totens_formatados()
     usuarios_por_id = {str(u.get("id")): u for u in usuarios}
@@ -1056,10 +1852,17 @@ def institucional() -> Dict[str, Any]:
         linha = deepcopy(bruto)
         usuario_linha = usuarios_por_id.get(str(bruto.get("usuario_id"))) or {}
         totem_linha = totens_por_id.get(str(bruto.get("totem_id"))) or {}
-        linha["cpf"] = _formatar_cpf(usuario_linha.get("cpf"))
-        linha["usuario_nome"] = usuario_linha.get("nome") or ""
         linha["totem_codigo"] = totem_linha.get("codigo") or ""
         linha["bairro"] = totem_linha.get("bairro") or ""
+        if perfil_operador == "prefeitura":
+            linha["cpf"] = _formatar_cpf(usuario_linha.get("cpf"))
+            linha["usuario_nome"] = usuario_linha.get("nome") or ""
+        else:
+            # Cooperativa recebe apenas dados operacionais, nunca nome/CPF.
+            linha.pop("cpf", None)
+            linha.pop("usuario_nome", None)
+            linha.pop("usuario_id", None)
+            linha["titular"] = "Dados pessoais protegidos (LGPD)"
         descartes.append(linha)
     alertas = sorted(
         [
@@ -1079,12 +1882,42 @@ def institucional() -> Dict[str, Any]:
         "totens_ativos": sum(1 for t in totens if t.get("online")),
         "totens_total": len(totens),
     }
+    usuarios_visiveis = (
+        [_usuario_publico(usuario) for usuario in usuarios]
+        if perfil_operador == "prefeitura"
+        else []
+    )
+    auditoria = (
+        sorted(
+            [
+                {
+                    "id": item.get("id"),
+                    "usuario_id": item.get("usuario_id"),
+                    "perfil": item.get("perfil"),
+                    "acao": item.get("acao"),
+                    "detalhes": item.get("detalhes") or {},
+                    "criado_em": item.get("criado_em"),
+                }
+                for item in db_select("audit_logs")
+            ],
+            key=lambda item: item.get("criado_em") or "",
+            reverse=True,
+        )[:100]
+        if perfil_operador == "prefeitura"
+        else []
+    )
     return {
         "kpis": kpis,
         "totens": totens,
         "descartes": descartes,
         "alertas": alertas,
-        "usuarios": usuarios,
+        "usuarios": usuarios_visiveis,
+        "auditoria": auditoria,
+        "perfil_operador": perfil_operador,
+        "isolamento_lgpd": {
+            "cooperativa_sem_dados_pessoais": True,
+            "prefeitura_audita_exportacoes": True,
+        },
         "lei_referencia": LEI_REFERENCIA,
         "sincronizado": STORE.enabled and not STORE.degraded,
     }
@@ -1092,22 +1925,34 @@ def institucional() -> Dict[str, Any]:
 
 @app.post("/api/reset")
 def resetar_estado_base() -> Dict[str, Any]:
-    """Restaura o estado base no Supabase e no espelho, preservando contas reais."""
+    """Restaura o estado base, incluindo as três contas de demonstração.
+
+    O reset é idempotente e preserva contas de titulares reais. As contas seed
+    voltam à senha padrão @Eco2026 para a apresentação.
+    """
     seed = _seed_memoria()
     codigo_seed_por_id = {totem["id"]: totem["codigo"] for totem in seed["totens"]}
 
-    usuarios = db_select("usuarios")
-    maria = next(
-        (u for u in usuarios if _normalizar_cpf(u.get("cpf")) == "12345678900"), None
-    )
-    if maria is None:
-        maria = db_insert("usuarios", deepcopy(seed["usuarios"][0]))
-    else:
-        maria = db_update(
-            "usuarios",
-            maria["id"],
-            {"nome": "Maria", "ecocoins": 1240, "meta_iptu_reais": 100.0},
+    maria: Optional[Dict[str, Any]] = None
+    for semente in seed["usuarios"]:
+        atual = _achar_usuario_por_cpf(semente["cpf"]) or _achar_usuario_por_email(
+            semente["email"]
         )
+        if atual is None:
+            atual = db_insert("usuarios", deepcopy(semente))
+        else:
+            patch = {
+                chave: deepcopy(valor)
+                for chave, valor in semente.items()
+                if chave not in ("id", "criado_em")
+            }
+            atual = db_update("usuarios", atual["id"], patch)
+        if _normalizar_cpf(semente["cpf"]) == "12345678900":
+            maria = atual
+    if maria is None:
+        maria = _achar_usuario_por_cpf("123.456.789-00")
+    if maria is None:
+        raise HTTPException(status_code=500, detail="Não foi possível restaurar a conta Maria.")
 
     totens_atuais = db_select("totens")
     for desejado in seed["totens"]:
@@ -1137,18 +1982,25 @@ def resetar_estado_base() -> Dict[str, Any]:
 
     return {
         "mensagem": "Estado base restaurado com sucesso.",
-        "dashboard": dashboard(usuario_id=str(maria["id"])),
+        "contas_seed": [
+            {
+                "nome": semente["nome"],
+                "email": semente["email"],
+                "perfil": semente["perfil"],
+            }
+            for semente in seed["usuarios"]
+        ],
+        "dashboard": dashboard(usuario_id=str(maria["id"]), autenticado=None),
     }
 
 
 @app.post("/api/descartar")
-def descartar(payload: DescarteRequest) -> Dict[str, Any]:
+def descartar(
+    payload: DescarteRequest,
+    request: Request,
+    usuario: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
     totem = _buscar_totem(payload.totem_id)
-    usuario = _usuario_por_id_ou_cpf(
-        usuario_id=payload.usuario_id, obrigatorio=bool(payload.usuario_id)
-    )
-    if usuario is None:
-        usuario = _usuario_principal()
 
     itens_detalhe, peso_total, categoria_agregada = _itens_para_gravacao(payload.itens or [])
     protocolo = _gerar_protocolo(db_select("descartes"))
@@ -1223,6 +2075,18 @@ def descartar(payload: DescarteRequest) -> Dict[str, Any]:
                 },
             )
 
+    _registrar_auditoria(
+        usuario,
+        "DESCARTE_REGISTRADO",
+        {
+            "protocolo": protocolo,
+            "totem": totem.get("codigo"),
+            "peso_kg": peso_total,
+            "ecocoins": coins_gerados,
+        },
+        request,
+    )
+
     return {
         "mensagem": "Descarte auditado e creditado com sucesso.",
         "descarte": descarte,
@@ -1238,7 +2102,10 @@ def descartar(payload: DescarteRequest) -> Dict[str, Any]:
 
 
 @app.get("/api/comprovantes/{protocolo}")
-def comprovante_por_protocolo(protocolo: str) -> Dict[str, Any]:
+def comprovante_por_protocolo(
+    protocolo: str,
+    autenticado: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
     alvo = protocolo.strip().upper()
     linhas = sorted(
         [
@@ -1253,30 +2120,36 @@ def comprovante_por_protocolo(protocolo: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Protocolo {protocolo} não encontrado.")
 
     descarte = linhas[0]
+    dono = str(descarte.get("usuario_id"))
+    if (
+        dono != str(autenticado.get("id"))
+        and autenticado.get("perfil") not in PAPEIS_INSTITUCIONAIS
+    ):
+        raise HTTPException(
+            status_code=403, detail="Este comprovante pertence a outro titular."
+        )
     usuario = _usuario_por_id_ou_cpf(usuario_id=descarte.get("usuario_id"), obrigatorio=False)
     totem = _buscar_totem_opcional(descarte.get("totem_id"))
     return {
         "comprovante": _comprovante(descarte, usuario, totem),
         "descartes": linhas,
-        "usuario": usuario,
+        "usuario": _usuario_publico(usuario),
         "totem": _formatar_totem(totem) if totem else None,
         "referencia_legal": LEI_REFERENCIA,
     }
 
 
 @app.post("/api/resgatar")
-def resgatar(payload: ResgateRequest) -> Dict[str, Any]:
+def resgatar(
+    payload: ResgateRequest,
+    request: Request,
+    usuario: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
     item, custo = _item_catalogo(payload.item)
     if payload.custo_ecocoins is not None and payload.custo_ecocoins != custo:
         raise HTTPException(
             status_code=400, detail=f"{item} custa exatamente {custo} EcoCoins."
         )
-
-    usuario = _usuario_por_id_ou_cpf(
-        usuario_id=payload.usuario_id, obrigatorio=bool(payload.usuario_id)
-    )
-    if usuario is None:
-        usuario = _usuario_principal()
 
     saldo = int(usuario.get("ecocoins") or 0)
     if saldo < custo:
@@ -1300,6 +2173,12 @@ def resgatar(payload: ResgateRequest) -> Dict[str, Any]:
             "criado_em": _now(),
         },
     )
+    _registrar_auditoria(
+        usuario,
+        "RESGATE_CONFIRMADO",
+        {"item": item, "custo_ecocoins": custo, "codigo": codigo},
+        request,
+    )
     return {
         "mensagem": f"Resgate de {item} confirmado.",
         "resgate": resgate,
@@ -1315,7 +2194,12 @@ def resgatar(payload: ResgateRequest) -> Dict[str, Any]:
 
 
 @app.patch("/api/totens/{totem_id}/status")
-def atualizar_status_totem(totem_id: str, payload: TotemStatusRequest) -> Dict[str, Any]:
+def atualizar_status_totem(
+    totem_id: str,
+    payload: TotemStatusRequest,
+    request: Request,
+    operador: Dict[str, Any] = Depends(require_role(list(PAPEIS_INSTITUCIONAIS))),
+) -> Dict[str, Any]:
     totem = next(
         (
             t
@@ -1335,6 +2219,12 @@ def atualizar_status_totem(totem_id: str, payload: TotemStatusRequest) -> Dict[s
     atualizado = db_update(
         "totens", totem["id"], {"online": bool(online), "atualizado_em": _now()}
     )
+    _registrar_auditoria(
+        operador,
+        "TOTEM_STATUS_ALTERADO",
+        {"totem": atualizado.get("codigo"), "online": bool(online)},
+        request,
+    )
     return {
         "mensagem": f"Totem {atualizado.get('codigo')} atualizado para "
         f"{'online' if online else 'offline'}.",
@@ -1343,7 +2233,12 @@ def atualizar_status_totem(totem_id: str, payload: TotemStatusRequest) -> Dict[s
 
 
 @app.patch("/api/cooperativa/alertas/{alerta_id}")
-def atualizar_alerta(alerta_id: str, payload: AlertaStatusRequest) -> Dict[str, Any]:
+def atualizar_alerta(
+    alerta_id: str,
+    payload: AlertaStatusRequest,
+    request: Request,
+    operador: Dict[str, Any] = Depends(require_role(list(PAPEIS_INSTITUCIONAIS))),
+) -> Dict[str, Any]:
     alerta = next(
         (a for a in db_select("alertas_cooperativa") if str(a.get("id")) == str(alerta_id)),
         None,
@@ -1393,6 +2288,16 @@ def atualizar_alerta(alerta_id: str, payload: AlertaStatusRequest) -> Dict[str, 
         "CONCLUIDO": "Coleta concluída e MTR emitido.",
         "PENDENTE": "Alerta reaberto e aguardando coleta.",
     }
+    _registrar_auditoria(
+        operador,
+        "ALERTA_ATUALIZADO",
+        {
+            "alerta_id": alerta_id,
+            "status": payload.status,
+            "mtr": (mtr or {}).get("codigo"),
+        },
+        request,
+    )
     resposta: Dict[str, Any] = {
         "mensagem": mensagens[payload.status],
         "alerta": atualizado,
@@ -1405,7 +2310,11 @@ def atualizar_alerta(alerta_id: str, payload: AlertaStatusRequest) -> Dict[str, 
 
 
 @app.post("/api/cooperativa/coletar/{totem_id}")
-def coletar(totem_id: str) -> Dict[str, Any]:
+def coletar(
+    totem_id: str,
+    request: Request,
+    operador: Dict[str, Any] = Depends(require_role(list(PAPEIS_INSTITUCIONAIS))),
+) -> Dict[str, Any]:
     """Compatibilidade com a versão anterior: conclui o alerta pendente do totem."""
     totem = _buscar_totem(totem_id)
     pendentes = [
@@ -1416,7 +2325,10 @@ def coletar(totem_id: str) -> Dict[str, Any]:
     ]
     if pendentes:
         resultado = atualizar_alerta(
-            pendentes[0]["id"], AlertaStatusRequest(status="CONCLUIDO")
+            pendentes[0]["id"],
+            AlertaStatusRequest(status="CONCLUIDO"),
+            request,
+            operador,
         )
         return {
             "mensagem": resultado["mensagem"],
@@ -1487,15 +2399,29 @@ def _registros_sefaz(
 
 @app.get("/api/sefaz/exportar")
 def exportar_sefaz(
+    request: Request,
     cpf: Optional[str] = Query(default=None),
     totem: Optional[str] = Query(default=None),
     formato: str = Query(default="json"),
+    operador: Dict[str, Any] = Depends(require_role(["prefeitura"])),
 ) -> Any:
     formato_normalizado = formato.strip().lower()
     if formato_normalizado not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="formato deve ser 'csv' ou 'json'.")
 
     registros = _registros_sefaz(cpf=cpf, totem=totem)
+    _registrar_auditoria(
+        operador,
+        "EXPORTACAO_SEFAZ",
+        {
+            "formato": formato_normalizado,
+            "filtro_cpf": bool(cpf),
+            "filtro_totem": bool(totem),
+            "registros": len(registros),
+        },
+        request,
+        perfil="prefeitura",
+    )
     if formato_normalizado == "csv":
         buffer = io.StringIO(newline="")
         escritor = csv.DictWriter(buffer, fieldnames=COLUNAS_SEFAZ, extrasaction="ignore")

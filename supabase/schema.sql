@@ -12,12 +12,37 @@ create extension if not exists pgcrypto;
 -- ---------------------------------------------------------------------
 
 create table if not exists public.usuarios (
-    id                uuid primary key default gen_random_uuid(),
-    nome              text not null,
-    cpf               text not null unique,
-    ecocoins          integer not null default 0 check (ecocoins >= 0),
-    meta_iptu_reais   numeric(10, 2) not null default 100.00,
-    criado_em         timestamptz not null default now()
+    id                    uuid primary key default gen_random_uuid(),
+    nome                  text not null,
+    email                 text,
+    cpf                   text not null unique,
+    cpf_mascarado         text,
+    cpf_hash              text,
+    cpf_criptografado     text,
+    senha_hash            text,
+    perfil                text not null default 'cidadao'
+                            check (perfil in ('cidadao', 'cooperativa', 'prefeitura')),
+    telefone              text,
+    bairro                text,
+    consentimento_lgpd    boolean not null default false,
+    consentimento_em      timestamptz,
+    consentimento_versao  text,
+    ativo                 boolean not null default true,
+    anonimizado_em        timestamptz,
+    ecocoins              integer not null default 0 check (ecocoins >= 0),
+    meta_iptu_reais       numeric(10, 2) not null default 100.00,
+    criado_em             timestamptz not null default now(),
+    atualizado_em         timestamptz not null default now()
+);
+
+create table if not exists public.audit_logs (
+    id           uuid primary key default gen_random_uuid(),
+    usuario_id   uuid references public.usuarios(id) on delete set null,
+    perfil       text,
+    acao         text not null,
+    detalhes     jsonb not null default '{}'::jsonb,
+    ip_origem    text,
+    criado_em    timestamptz not null default now()
 );
 
 create table if not exists public.totens (
@@ -84,6 +109,67 @@ alter table public.totens add column if not exists endereco text;
 alter table public.totens add column if not exists horario text;
 alter table public.totens add column if not exists lat numeric(9, 6);
 alter table public.totens add column if not exists lng numeric(9, 6);
+
+-- Migração incremental de autenticação, perfis e LGPD (banco já existente).
+alter table public.usuarios add column if not exists email text;
+alter table public.usuarios add column if not exists cpf_mascarado text;
+alter table public.usuarios add column if not exists cpf_hash text;
+alter table public.usuarios add column if not exists cpf_criptografado text;
+alter table public.usuarios add column if not exists senha_hash text;
+alter table public.usuarios add column if not exists perfil text not null default 'cidadao';
+alter table public.usuarios add column if not exists telefone text;
+alter table public.usuarios add column if not exists bairro text;
+alter table public.usuarios add column if not exists consentimento_lgpd boolean not null default false;
+alter table public.usuarios add column if not exists consentimento_em timestamptz;
+alter table public.usuarios add column if not exists consentimento_versao text;
+alter table public.usuarios add column if not exists ativo boolean not null default true;
+alter table public.usuarios add column if not exists anonimizado_em timestamptz;
+alter table public.usuarios add column if not exists atualizado_em timestamptz not null default now();
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'usuarios_perfil_check'
+          and conrelid = 'public.usuarios'::regclass
+    ) then
+        alter table public.usuarios
+            add constraint usuarios_perfil_check
+            check (perfil in ('cidadao', 'cooperativa', 'prefeitura'));
+    end if;
+end $$;
+
+create unique index if not exists ux_usuarios_email
+    on public.usuarios (lower(email)) where email is not null;
+create index if not exists idx_usuarios_cpf_hash on public.usuarios(cpf_hash);
+create index if not exists idx_usuarios_perfil on public.usuarios(perfil, ativo);
+
+-- Preenche as colunas de privacidade dos usuários legados.
+update public.usuarios
+   set cpf_mascarado = '***.***.***-' || right(regexp_replace(cpf, '\D', '', 'g'), 2)
+ where cpf_mascarado is null or cpf_mascarado = '';
+
+update public.usuarios
+   set cpf_hash = encode(
+           digest(regexp_replace(cpf, '\D', '', 'g') || 'ecocuiaba-lgpd-pepper-v1', 'sha256'),
+           'hex'
+       )
+ where cpf_hash is null or cpf_hash = '';
+
+update public.usuarios
+   set cpf_criptografado = encode(
+           pgp_sym_encrypt(regexp_replace(cpf, '\D', '', 'g'), 'ecocuiaba-lgpd-pepper-v1'),
+           'base64'
+       )
+ where cpf_criptografado is null or cpf_criptografado = '';
+
+update public.usuarios set perfil = 'cidadao' where perfil is null;
+update public.usuarios set ativo = true where ativo is null;
+update public.usuarios set atualizado_em = now() where atualizado_em is null;
+
+create index if not exists idx_audit_logs_usuario on public.audit_logs(usuario_id, criado_em desc);
+create index if not exists idx_audit_logs_acao on public.audit_logs(acao, criado_em desc);
+create index if not exists idx_audit_logs_criado on public.audit_logs(criado_em desc);
 
 -- Backfill de protocolo para descartes antigos, respeitando o maior número usado.
 do $$
@@ -224,14 +310,63 @@ select
 from public.totens t;
 
 -- ---------------------------------------------------------------------
--- 4. Estado base — usuária Maria (1240 EcoCoins = R$ 62,00 / meta R$ 100,00)
+-- 4. Contas de demonstração (senha padrão: @Eco2026)
+--    Maria Silva ......... cidadão .... 1240 EcoCoins / meta R$ 100,00
+--    Cooperativa ......... cooperativa
+--    Auditoria SEFAZ ..... prefeitura
 -- ---------------------------------------------------------------------
 
-insert into public.usuarios (nome, cpf, ecocoins, meta_iptu_reais)
-values ('Maria', '123.456.789-00', 1240, 100.00)
+insert into public.usuarios
+    (nome, email, cpf, cpf_mascarado, cpf_hash, cpf_criptografado, senha_hash,
+     perfil, bairro, consentimento_lgpd, consentimento_em, consentimento_versao,
+     ativo, ecocoins, meta_iptu_reais)
+values
+    (
+        'Maria Silva',
+        'maria@ecocuiaba.mt.gov.br',
+        '123.456.789-00',
+        '***.***.***-00',
+        encode(digest('12345678900ecocuiaba-lgpd-pepper-v1', 'sha256'), 'hex'),
+        encode(pgp_sym_encrypt('12345678900', 'ecocuiaba-lgpd-pepper-v1'), 'base64'),
+        'pbkdf2_sha256$260000$b5f1c2d3e4a5968778695a4b3c2d1e0f$41171e441da11b57805c61ba6e1e2bf9f41a503105fafd696f75ae9fcb2b4883',
+        'cidadao', 'Centro Sul', true, now(), '1.0-2026', true, 1240, 100.00
+    ),
+    (
+        'Cooperativa Cuiabá Verde',
+        'coleta@cooperativa.mt.gov.br',
+        '234.567.890-11',
+        '***.***.***-11',
+        encode(digest('23456789011ecocuiaba-lgpd-pepper-v1', 'sha256'), 'hex'),
+        encode(pgp_sym_encrypt('23456789011', 'ecocuiaba-lgpd-pepper-v1'), 'base64'),
+        'pbkdf2_sha256$260000$c6a2d4e8f0b1357913579bdf2468ace0$2b5717e3ac44ebdbc077b975a1928e54dd63ce410ee9c09188dd6651f39ae74f',
+        'cooperativa', 'Cuiabá', true, now(), '1.0-2026', true, 0, 0.00
+    ),
+    (
+        'Auditoria SEFAZ Cuiabá',
+        'sefaz@cuiaba.mt.gov.br',
+        '345.678.901-22',
+        '***.***.***-22',
+        encode(digest('34567890122ecocuiaba-lgpd-pepper-v1', 'sha256'), 'hex'),
+        encode(pgp_sym_encrypt('34567890122', 'ecocuiaba-lgpd-pepper-v1'), 'base64'),
+        'pbkdf2_sha256$260000$d7b3e5f901c2468a2468ace013579bdf$19e5e57707b8de97a9fe41db2d3295533aa455f884e3a0fe0a351fa7aeb09d5e',
+        'prefeitura', 'Cuiabá', true, now(), '1.0-2026', true, 0, 0.00
+    )
 on conflict (cpf) do update
     set nome = excluded.nome,
-        meta_iptu_reais = excluded.meta_iptu_reais;
+        email = excluded.email,
+        cpf_mascarado = excluded.cpf_mascarado,
+        cpf_hash = excluded.cpf_hash,
+        cpf_criptografado = excluded.cpf_criptografado,
+        senha_hash = excluded.senha_hash,
+        perfil = excluded.perfil,
+        bairro = coalesce(public.usuarios.bairro, excluded.bairro),
+        consentimento_lgpd = true,
+        consentimento_em = coalesce(public.usuarios.consentimento_em, excluded.consentimento_em),
+        consentimento_versao = excluded.consentimento_versao,
+        ativo = true,
+        ecocoins = greatest(public.usuarios.ecocoins, excluded.ecocoins),
+        meta_iptu_reais = excluded.meta_iptu_reais,
+        atualizado_em = now();
 
 -- ---------------------------------------------------------------------
 -- 5. Estado base — 10 totens em Cuiabá (capacidade 50 kg cada)
@@ -349,6 +484,7 @@ alter table public.totens enable row level security;
 alter table public.descartes enable row level security;
 alter table public.alertas_cooperativa enable row level security;
 alter table public.resgates enable row level security;
+alter table public.audit_logs enable row level security;
 
 drop policy if exists "demo_usuarios_all" on public.usuarios;
 drop policy if exists "app_usuarios_all" on public.usuarios;
@@ -373,6 +509,11 @@ create policy "app_alertas_all" on public.alertas_cooperativa
 drop policy if exists "demo_resgates_all" on public.resgates;
 drop policy if exists "app_resgates_all" on public.resgates;
 create policy "app_resgates_all" on public.resgates
+    for all to anon, authenticated using (true) with check (true);
+
+drop policy if exists "demo_audit_logs_all" on public.audit_logs;
+drop policy if exists "app_audit_logs_all" on public.audit_logs;
+create policy "app_audit_logs_all" on public.audit_logs
     for all to anon, authenticated using (true) with check (true);
 
 grant usage on schema public to anon, authenticated;
