@@ -97,6 +97,7 @@ export default function App() {
 
   const resumo = useMemo(() => calcularResumo({ ...estado, usuario: sessao || estado.usuario }), [estado, sessao])
   const institucionalAtivo = perfil !== 'cidadao'
+  const inicialPerfil = (sessao?.nome?.trim()?.[0] || 'V').toUpperCase()
 
   const avisar = useCallback((texto) => {
     setToast(texto)
@@ -656,7 +657,7 @@ export default function App() {
               aria-label={sessao ? 'Meu perfil' : 'Entrar'}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D152E] text-[11px] font-extrabold text-white"
             >
-              {(sessao?.nome || 'E')[0].toUpperCase()}
+              {inicialPerfil}
             </button>
           ) : sessao ? (
             <button

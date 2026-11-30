@@ -7,6 +7,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
   const maisPerto = [...totens].sort((a, b) => (Number(a.distancia_km) || 99) - (Number(b.distancia_km) || 99))[0]
   const nome = sessao?.nome || 'visitante'
   const logado = Boolean(sessao)
+  const inicialPerfil = (sessao?.nome?.trim()?.[0] || 'V').toUpperCase()
 
   return (
     <div className="animate-eco-rise">
@@ -26,7 +27,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
           aria-label={logado ? 'Abrir perfil' : 'Entrar'}
           className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0D152E] text-[13px] font-extrabold text-white"
         >
-          {(nome[0] || 'E').toUpperCase()}
+          {inicialPerfil}
           <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white" style={{ background: conectado === 'online' ? CORES.verde : CORES.laranja }} />
         </button>
       </div>
