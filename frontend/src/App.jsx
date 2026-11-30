@@ -636,18 +636,18 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-white text-[#0D152E]">
-      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md pb-32'}>
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-[#DCE7FE] bg-white/95 px-4 py-3 backdrop-blur md:px-6">
+      <header className="sticky top-0 z-30 border-b border-[#DCE7FE] bg-white/95 backdrop-blur">
+        <div className="w-full max-w-5xl mx-auto px-4 md:px-6 flex items-center justify-between gap-4 py-3">
           <button
             type="button"
             onClick={registrarCliqueLogo}
             aria-label="EcoCuiabá"
             className="flex shrink-0 items-center gap-2"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#2948D8] text-white shadow-md shadow-[#2948D8]/25">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2948D8] text-white shadow-md shadow-[#2948D8]/25">
               <Leaf size={17} strokeWidth={2.5} />
             </span>
-            <span className="text-[14px] font-extrabold tracking-tight text-[#0D152E]">EcoCuiabá</span>
+            <span className="shrink-0 text-[14px] font-extrabold tracking-tight text-[#0D152E]">EcoCuiabá</span>
           </button>
           <PerfilSwitcher perfil={perfil} onChange={trocarPerfil} sessaoPerfil={sessao?.perfil || 'cidadao'} />
           {!institucionalAtivo ? (
@@ -665,13 +665,15 @@ export default function App() {
               onClick={sair}
               aria-label="Sair desta conta institucional"
               title={`Sair da conta de ${sessao.nome}`}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E]/60 transition hover:border-[#2948D8]/40 hover:text-[#2948D8]"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E]/60 transition hover:border-[#2948D8]/40 hover:text-[#2948D8]"
             >
-              <LogOut size={12} /> Sair
+              <LogOut size={12} className="h-3.5 w-3.5 shrink-0" /> Sair
             </button>
           ) : null}
-        </header>
+        </div>
+      </header>
 
+      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md pb-32'}>
         <main className="px-4 pt-5 md:px-0">
           {institucionalAtivo ? (
             <InstitucionalView

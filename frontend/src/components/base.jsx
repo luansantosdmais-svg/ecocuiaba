@@ -103,16 +103,16 @@ export function PerfilSwitcher({ perfil, onChange, sessaoPerfil = 'cidadao' }) {
   }
   return (
     <>
-      <div className="hidden items-center rounded-full border border-[#DCE7FE] bg-[#EAF1FF]/70 p-1 md:inline-flex">
+      <div className="hidden max-w-full shrink-0 items-center overflow-x-auto rounded-full border border-[#DCE7FE] bg-[#EAF1FF]/70 p-1 md:inline-flex">
         {PERFIS.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => onChange(item.id)}
             title={liberado(item) ? item.label : 'Requer credenciais institucionais'}
-            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
+            className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-extrabold transition md:text-sm ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
           >
-            {liberado(item) ? null : <LockKeyhole size={10} className={perfil === item.id ? 'text-white/70' : 'text-[#0D152E]/35'} />}
+            {liberado(item) ? null : <LockKeyhole className={`w-3.5 h-3.5 shrink-0 ${perfil === item.id ? 'text-white/70' : 'text-[#0D152E]/35'}`} />}
             {item.label}
           </button>
         ))}
@@ -121,10 +121,10 @@ export function PerfilSwitcher({ perfil, onChange, sessaoPerfil = 'cidadao' }) {
         <button
           type="button"
           onClick={() => setAberto((v) => !v)}
-          className="flex items-center gap-1 rounded-full border border-[#DCE7FE] bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#0D152E]"
+          className="flex max-w-full shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-[#DCE7FE] bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#0D152E]"
         >
-          {liberado(atual) ? null : <LockKeyhole size={10} className="text-[#0D152E]/40" />}
-          {atual.curto} <ChevronRight size={12} className={`transition ${aberto ? 'rotate-90' : ''}`} />
+          {liberado(atual) ? null : <LockKeyhole className="w-3.5 h-3.5 shrink-0 text-[#0D152E]/40" />}
+          {atual.curto} <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition ${aberto ? 'rotate-90' : ''}`} />
         </button>
         {aberto ? (
           <div className="absolute right-0 top-9 z-50 w-52 overflow-hidden rounded-2xl border border-[#DCE7FE] bg-white p-1 shadow-xl">
@@ -135,8 +135,8 @@ export function PerfilSwitcher({ perfil, onChange, sessaoPerfil = 'cidadao' }) {
                 onClick={() => { onChange(item.id); setAberto(false) }}
                 className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[11px] font-bold ${perfil === item.id ? 'bg-[#EAF1FF] text-[#2948D8]' : 'text-[#0D152E]/70'}`}
               >
-                <span className="inline-flex items-center gap-1.5">
-                  {liberado(item) ? null : <LockKeyhole size={10} className="text-[#0D152E]/35" />}
+                <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                  {liberado(item) ? null : <LockKeyhole className="w-3.5 h-3.5 shrink-0 text-[#0D152E]/35" />}
                   {item.label}
                 </span>
                 {perfil === item.id ? <Check size={13} /> : null}
