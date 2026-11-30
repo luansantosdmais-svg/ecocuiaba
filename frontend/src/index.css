@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-navy: #0d152e;
+  --color-royal: #2948d8;
+  --color-cornflower: #4f7cf6;
+  --color-ice: #eaf1ff;
+  --color-gold: #f5b82e;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: #0d152e;
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.soft-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #dce7fe transparent;
+}
+
+.soft-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.soft-scroll::-webkit-scrollbar-thumb {
+  background: #dce7fe;
+  border-radius: 999px;
+}
+
+@keyframes eco-rise {
+  from {
+    transform: translateY(16px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes eco-fill {
+  from {
+    transform: scaleY(0.05);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes eco-halo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.35);
+    opacity: 0.15;
+  }
+}
+
+@keyframes eco-scan {
+  0% {
+    transform: translateY(-8px);
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(8px);
+    opacity: 0.2;
+  }
+}
+
+@keyframes eco-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.eco-rise {
+  animation: eco-rise 0.32s ease-out both;
+}
+
+.eco-fill {
+  transform-origin: bottom;
+  animation: eco-fill 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.eco-halo {
+  animation: eco-halo 2s ease-in-out infinite;
+}
+
+.eco-scan-line {
+  animation: eco-scan 1.1s ease-in-out infinite;
+}
+
+.eco-spin {
+  animation: eco-spin 0.9s linear infinite;
+}
