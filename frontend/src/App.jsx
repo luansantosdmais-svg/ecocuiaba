@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Leaf } from 'lucide-react'
+import { Leaf, LogOut } from 'lucide-react'
 import {
   API_URL, LEI_REFERENCIA, STORAGE, api, baixarJson, baixarRemessa, calcularResumo,
   carregarFila, carregarJson, carregarSessao, dataCurta, estadoInicial, exportarCsv,
@@ -657,6 +657,16 @@ export default function App() {
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D152E] text-[11px] font-extrabold text-white"
             >
               {(sessao?.nome || 'E')[0].toUpperCase()}
+            </button>
+          ) : sessao ? (
+            <button
+              type="button"
+              onClick={sair}
+              aria-label="Sair desta conta institucional"
+              title={`Sair da conta de ${sessao.nome}`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E]/60 transition hover:border-[#2948D8]/40 hover:text-[#2948D8]"
+            >
+              <LogOut size={12} /> Sair
             </button>
           ) : null}
         </header>
