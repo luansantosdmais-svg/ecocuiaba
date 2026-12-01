@@ -48,6 +48,8 @@ export default function PerfilView({
 
       {sessao ? (
         <>
+          <div className="grid grid-cols-1 items-start gap-0 md:grid-cols-12 md:gap-6">
+            <div className="md:col-span-7">
           <section className="overflow-hidden rounded-[26px] border border-[#DCE7FE] bg-white">
             <div className="flex items-center gap-3 bg-[#0D152E] p-4 text-white">
               <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10 text-[20px] font-extrabold">
@@ -128,8 +130,10 @@ export default function PerfilView({
               </div>
             </div>
           </section>
+            </div>
 
-          <section className="mt-4 overflow-hidden rounded-[24px] border border-[#10B981]/30 bg-white">
+            <div className="md:col-span-5">
+          <section className="mt-4 overflow-hidden rounded-[24px] border border-[#10B981]/30 bg-white md:mt-0">
             <div className="flex items-center gap-2 border-b border-[#10B981]/20 bg-[#10B981]/8 px-4 py-3">
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#10B981]/15 text-[#087F5B]">
                 <Database size={16} />
@@ -234,6 +238,8 @@ export default function PerfilView({
           >
             <LogOut size={14} /> Sair desta conta
           </button>
+            </div>
+          </div>
         </>
       ) : (
         <div className="rounded-[24px] border border-dashed border-[#DCE7FE] bg-[#FAFCFF] p-6 text-center">

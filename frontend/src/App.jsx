@@ -636,8 +636,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-white text-[#0D152E]">
-      <header className="sticky top-0 z-30 border-b border-[#DCE7FE] bg-white/95 backdrop-blur">
-        <div className="w-full max-w-5xl mx-auto px-4 md:px-6 flex items-center justify-between gap-4 py-3">
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 md:h-16 md:px-6 md:py-0">
           <button
             type="button"
             onClick={registrarCliqueLogo}
@@ -649,32 +649,60 @@ export default function App() {
             </span>
             <span className="shrink-0 text-[14px] font-extrabold tracking-tight text-[#0D152E]">EcoCuiabá</span>
           </button>
-          <PerfilSwitcher perfil={perfil} onChange={trocarPerfil} sessaoPerfil={sessao?.perfil || 'cidadao'} />
+
           {!institucionalAtivo ? (
-            <button
-              type="button"
-              onClick={() => (sessao ? setView('perfil') : abrirAuth())}
-              aria-label={sessao ? 'Meu perfil' : 'Entrar'}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D152E] text-[11px] font-extrabold text-white"
-            >
-              {inicialPerfil}
-            </button>
-          ) : sessao ? (
-            <button
-              type="button"
-              onClick={sair}
-              aria-label="Sair desta conta institucional"
-              title={`Sair da conta de ${sessao.nome}`}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E]/60 transition hover:border-[#2948D8]/40 hover:text-[#2948D8]"
-            >
-              <LogOut size={12} className="h-3.5 w-3.5 shrink-0" /> Sair
-            </button>
+            <nav className="no-scrollbar hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto md:flex lg:justify-center" aria-label="Navegação principal">
+              {[
+                { id: 'home', label: 'Início', acao: () => setView('home') },
+                { id: 'mapa', label: 'Mapa', acao: () => setView('mapa') },
+                { id: 'descartar', label: 'Descartar', acao: () => abrirFluxo() },
+                { id: 'carteira', label: 'Carteira', acao: () => setView('carteira') },
+                { id: 'perfil', label: 'Perfil', acao: () => setView('perfil') },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.acao}
+                  className={`shrink-0 rounded-full px-2.5 py-2 text-[11px] font-bold transition lg:px-3.5 lg:text-[12px] ${
+                    view === item.id
+                      ? 'bg-blue-50 font-bold text-[#2948D8]'
+                      : 'text-slate-500 hover:bg-slate-50 hover:text-[#0D152E]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
           ) : null}
+
+          <div className="flex shrink-0 items-center gap-3">
+            <PerfilSwitcher perfil={perfil} onChange={trocarPerfil} sessaoPerfil={sessao?.perfil || 'cidadao'} />
+            {!institucionalAtivo ? (
+              <button
+                type="button"
+                onClick={() => (sessao ? setView('perfil') : abrirAuth())}
+                aria-label={sessao ? 'Meu perfil' : 'Entrar'}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D152E] text-[11px] font-extrabold text-white"
+              >
+                {inicialPerfil}
+              </button>
+            ) : sessao ? (
+              <button
+                type="button"
+                onClick={sair}
+                aria-label="Sair desta conta institucional"
+                title={`Sair da conta de ${sessao.nome}`}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DCE7FE] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E]/60 transition hover:border-[#2948D8]/40 hover:text-[#2948D8]"
+              >
+                <LogOut size={12} className="h-3.5 w-3.5 shrink-0" /> Sair
+              </button>
+            ) : null}
+          </div>
         </div>
       </header>
 
-      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md pb-32'}>
-        <main className="px-4 pt-5 md:px-0">
+      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md px-4 pb-32 pt-5 md:max-w-6xl md:px-6 md:pb-12 md:pt-6'}>
+        <main className={institucionalAtivo ? 'px-4 pt-5' : ''}>
           {institucionalAtivo ? (
             <InstitucionalView
               dados={dadosInstitucionais}

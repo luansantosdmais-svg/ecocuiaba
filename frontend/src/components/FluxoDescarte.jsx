@@ -212,11 +212,13 @@ export default function FluxoDescarte({ fluxo, setFluxo, totens = [], onConcluir
         </button>
       </div>
 
-      <div className="no-scrollbar flex-1 overflow-y-auto px-5 pb-8 pt-5">
+      <div className="no-scrollbar flex-1 overflow-y-auto px-5 pb-8 pt-5 md:mx-auto md:w-full md:max-w-5xl">
         <BarraEtapas etapa={fluxo.step} />
 
         {fluxo.step === 1 ? (
           <div className="animate-eco-rise">
+            <div className="grid grid-cols-1 items-start gap-0 md:grid-cols-12 md:gap-6">
+              <div className="md:col-span-7">
             <h2 className="text-[21px] font-extrabold tracking-tight text-[#0D152E]">Quais itens você vai descartar?</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-[#0D152E]/55">
               Selecione um ou mais itens, ajuste a quantidade e informe o peso se ele for diferente do peso padrão.
@@ -279,8 +281,10 @@ export default function FluxoDescarte({ fluxo, setFluxo, totens = [], onConcluir
                 )
               })}
             </div>
+              </div>
 
-            <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#0D152E] px-4 py-3 text-white">
+              <div className="md:col-span-5">
+            <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#0D152E] px-4 py-3 text-white md:mt-0">
               <span className="text-[10px] font-bold text-white/60">Total estimado</span>
               <span className="text-[13px] font-extrabold">
                 {pesoTotal.toFixed(1).replace('.', ',')} kg • {inteiro.format(coinsTotais)} EcoCoins
@@ -301,11 +305,13 @@ export default function FluxoDescarte({ fluxo, setFluxo, totens = [], onConcluir
             >
               Continuar <ArrowRight size={15} />
             </button>
+              </div>
+            </div>
           </div>
         ) : null}
 
         {fluxo.step === 2 ? (
-          <div className="animate-eco-rise">
+          <div className="animate-eco-rise md:mx-auto md:max-w-2xl">
             <h2 className="text-[21px] font-extrabold tracking-tight text-[#0D152E]">Pareie com o totem IoT</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-[#0D152E]/55">
               Leia o QR Code físico com a câmera ou conecte pelo código do totem.
@@ -395,7 +401,7 @@ export default function FluxoDescarte({ fluxo, setFluxo, totens = [], onConcluir
         ) : null}
 
         {fluxo.step === 3 ? (
-          <div className="animate-eco-rise">
+          <div className="animate-eco-rise md:mx-auto md:max-w-2xl">
             <h2 className="text-[21px] font-extrabold tracking-tight text-[#0D152E]">Validando a pré-câmara</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-[#0D152E]/55">
               Aguarde a leitura dos sensores do {totem?.codigo}. Não remova os itens.
@@ -426,7 +432,7 @@ export default function FluxoDescarte({ fluxo, setFluxo, totens = [], onConcluir
         ) : null}
 
         {fluxo.step === 4 && fluxo.resultado ? (
-          <div className="animate-eco-rise">
+          <div className="animate-eco-rise md:mx-auto md:max-w-2xl">
             <div className="flex flex-col items-center text-center">
               <span className="flex h-16 w-16 items-center justify-center rounded-full bg-[#10B981]/12 text-[#10B981]">
                 <CheckCircle2 size={34} strokeWidth={2.4} />

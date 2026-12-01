@@ -26,6 +26,8 @@ export default function CarteiraView({ sessao, estado, onResgatar, onVerComprova
     <div className="animate-eco-rise">
       <CabecalhoSimples titulo="Carteira" subtitulo="Créditos, vouchers e histórico com lastro tributário." />
 
+      <div className="grid grid-cols-1 items-start gap-0 md:grid-cols-12 md:gap-6">
+        <div className="md:col-span-7">
       <section className="rounded-[26px] bg-[#0D152E] p-5 text-white">
         <div className="flex items-center justify-between">
           <div>
@@ -81,8 +83,10 @@ export default function CarteiraView({ sessao, estado, onResgatar, onVerComprova
           })}
         </div>
       </div>
+        </div>
 
-      <div className="mt-5">
+        <div className="md:col-span-5">
+      <div className="mt-5 md:mt-0">
         <div className="mb-2 flex items-center justify-between">
           <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#0D152E]/45">Meus Vouchers Ativos</p>
           <span className="rounded-full bg-[#10B981]/12 px-2 py-0.5 text-[9px] font-extrabold text-[#087F5B]">{vouchers.length}</span>
@@ -151,6 +155,8 @@ export default function CarteiraView({ sessao, estado, onResgatar, onVerComprova
           {descartes.length === 0 ? (
             <EmptyState Icon={Coins} titulo="Sem descartes registrados" texto="Seu histórico aparecerá aqui após o primeiro descarte." />
           ) : null}
+        </div>
+      </div>
         </div>
       </div>
     </div>

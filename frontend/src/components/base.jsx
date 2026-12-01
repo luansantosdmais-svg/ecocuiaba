@@ -110,7 +110,7 @@ export function PerfilSwitcher({ perfil, onChange, sessaoPerfil = 'cidadao' }) {
             type="button"
             onClick={() => onChange(item.id)}
             title={liberado(item) ? item.label : 'Requer credenciais institucionais'}
-            className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-extrabold transition md:text-sm ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
+            className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-extrabold transition lg:px-3.5 lg:text-sm ${perfil === item.id ? 'bg-[#2948D8] text-white shadow-sm' : 'text-[#0D152E]/60 hover:text-[#0D152E]'}`}
           >
             {liberado(item) ? null : <LockKeyhole className={`w-3.5 h-3.5 shrink-0 ${perfil === item.id ? 'text-white/70' : 'text-[#0D152E]/35'}`} />}
             {item.label}
@@ -157,7 +157,7 @@ export function Dock({ view, setView, onDescarte }) {
     { id: 'perfil', label: 'Perfil', Icon: UserRound },
   ]
   return (
-    <nav className="fixed bottom-3 left-1/2 z-30 flex w-[calc(100%-24px)] max-w-[440px] -translate-x-1/2 items-center justify-around rounded-[28px] border border-white/10 bg-[#0D152E] p-2 shadow-2xl">
+    <nav className="fixed bottom-3 left-1/2 z-30 flex w-[calc(100%-24px)] max-w-[440px] -translate-x-1/2 items-center justify-around rounded-[28px] border border-white/10 bg-[#0D152E] p-2 shadow-2xl md:hidden">
       {itens.slice(0, 2).map(({ id, label, Icon }) => (
         <DockItem key={id} id={id} label={label} Icon={Icon} ativo={view === id} onClick={() => setView(id)} />
       ))}
