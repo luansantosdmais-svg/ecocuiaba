@@ -637,7 +637,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-white text-[#0D152E]">
       <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 md:h-16 md:px-6 md:py-0">
+        <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-4 px-4 py-3 md:h-16 md:px-8 md:py-0">
           <button
             type="button"
             onClick={registrarCliqueLogo}
@@ -701,7 +701,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className={institucionalAtivo ? 'mx-auto w-full max-w-6xl px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-md px-4 pb-32 pt-5 md:max-w-6xl md:px-6 md:pb-12 md:pt-6'}>
+      <div className={institucionalAtivo ? 'mx-auto w-full max-w-[1440px] px-4 pb-16 md:px-8' : 'mx-auto w-full max-w-[1440px] px-4 pb-32 pt-5 md:px-8 md:pb-12 md:pt-6'}>
         <main className={institucionalAtivo ? 'px-4 pt-5' : ''}>
           {institucionalAtivo ? (
             <InstitucionalView

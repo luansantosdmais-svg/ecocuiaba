@@ -16,10 +16,11 @@ function criarIconeTotem(totem) {
   })
 }
 
-function MapaLeaflet({ totens, className = 'h-[330px]', onSelecionar }) {
+function MapaLeaflet({ totens, className = 'h-full w-full', onSelecionar }) {
   const containerRef = useRef(null)
   const mapRef = useRef(null)
   const camadaRef = useRef(null)
+  const ajustadoRef = useRef(false)
   const selecionarRef = useRef(onSelecionar)
   selecionarRef.current = onSelecionar
 
@@ -51,9 +52,15 @@ function MapaLeaflet({ totens, className = 'h-[330px]', onSelecionar }) {
     })
 
     mapRef.current = mapa
+    ajustadoRef.current = false
     const id = requestAnimationFrame(() => mapa.invalidateSize())
+    const observador = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => mapa.invalidateSize())
+      : null
+    if (observador && containerRef.current) observador.observe(containerRef.current)
     return () => {
       cancelAnimationFrame(id)
+      observador?.disconnect()
       mapa.remove()
       mapRef.current = null
       camadaRef.current = null
@@ -84,13 +91,41 @@ function MapaLeaflet({ totens, className = 'h-[330px]', onSelecionar }) {
         .addTo(camadaRef.current)
       marcador.on('click', () => selecionarRef.current?.(totem))
     })
+
+    if (!ajustadoRef.current && totens.length) {
+      const pontos = totens.map((totem) => [
+        Number(totem.lat) || -15.5989,
+        Number(totem.lng) || -56.0949,
+      ])
+      mapa.invalidateSize()
+      mapa.fitBounds(L.latLngBounds(pontos), { padding: [48, 48], maxZoom: 13 })
+      ajustadoRef.current = true
+    }
   }, [totens])
 
   return (
     <div
       ref={containerRef}
-      className={`relative z-0 overflow-hidden rounded-[26px] border border-[#DCE7FE] bg-[#EEF3F8] ${className}`}
+      className={`relative z-0 h-full w-full overflow-hidden bg-[#EEF3F8] ${className}`}
     />
+  )
+}
+
+function BarraLegenda({ className = '' }) {
+  return (
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-[#EAF1FF] px-3 py-2.5 ${className}`}>
+      <span className="text-[9px] font-extrabold uppercase tracking-wide text-[#0D152E]/55">Legenda</span>
+      {[
+        { cor: CORES.verde, texto: 'Livre' },
+        { cor: CORES.laranja, texto: 'Em enchimento / manutenção' },
+        { cor: CORES.vermelho, texto: 'Coleta acionada' },
+      ].map((item) => (
+        <span key={item.texto} className="flex items-center gap-1.5 text-[9px] font-bold text-[#0D152E]/65">
+          <span className="h-2 w-2 rounded-full" style={{ background: item.cor }} /> {item.texto}
+        </span>
+      ))}
+      <span className="text-[9px] text-[#0D152E]/45">© OpenStreetMap</span>
+    </div>
   )
 }
 
@@ -125,13 +160,13 @@ export default function MapaView({ totens = [], onDescarte }) {
         subtitulo="Totens IoT em tempo real nas ruas de Cuiabá — dados do OpenStreetMap."
       />
 
-      <div className="grid grid-cols-1 items-start gap-0 md:grid-cols-12 md:gap-6">
-        <div className="md:col-span-7">
-          <div className="relative">
+      <div className="grid grid-cols-1 items-stretch gap-0 lg:h-[calc(100vh-112px)] lg:min-h-[620px] lg:grid-cols-12 lg:gap-6">
+        <div className="flex h-[330px] flex-col md:h-[420px] lg:col-span-7 lg:h-full">
+          <div className="relative flex-1 min-h-0 overflow-hidden rounded-[26px] border border-[#DCE7FE] lg:rounded-3xl lg:border-slate-200">
             <MapaLeaflet
               totens={visiveis}
               onSelecionar={setSelecionado}
-              className="h-[330px] md:h-[560px] md:rounded-3xl"
+              className="h-full w-full"
             />
             <div className="pointer-events-none absolute left-3 top-3 z-[400] rounded-full border border-white/70 bg-white/95 px-3 py-1.5 text-[10px] font-extrabold text-[#0D152E] shadow-sm">
               <Navigation size={11} className="mr-1 inline text-[#2948D8]" /> Cuiabá-MT • {visiveis.length} pontos
@@ -177,10 +212,11 @@ export default function MapaView({ totens = [], onDescarte }) {
               </div>
             ) : null}
           </div>
+          <BarraLegenda className="mt-3 hidden shrink-0 lg:flex" />
         </div>
 
-        <div className="md:col-span-5 md:space-y-4">
-          <div className="mt-4 flex flex-wrap gap-2 md:mt-0">
+        <div className="flex h-full flex-col lg:col-span-5 lg:overflow-hidden">
+          <div className="mt-4 flex shrink-0 flex-wrap gap-2 md:mt-0">
             {[
               { id: 'todos', label: `Todos (${totens.length})` },
               { id: 'proximos', label: 'Mais próximos' },
@@ -207,7 +243,7 @@ export default function MapaView({ totens = [], onDescarte }) {
             />
           </label>
 
-          <div className="mt-4 space-y-2.5 md:mt-0 md:max-h-[560px] md:overflow-y-auto md:pr-1">
+          <div className="mt-4 space-y-2.5 lg:min-h-0 lg:flex-1 lg:space-y-3 lg:overflow-y-auto lg:pr-1">
             {visiveis.map((totem) => {
               const status = statusDoTotem(totem)
               return (
@@ -234,19 +270,7 @@ export default function MapaView({ totens = [], onDescarte }) {
             ) : null}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-[#EAF1FF] px-3 py-2.5 md:mt-0">
-            <span className="text-[9px] font-extrabold uppercase tracking-wide text-[#0D152E]/55">Legenda</span>
-            {[
-              { cor: CORES.verde, texto: 'Livre' },
-              { cor: CORES.laranja, texto: 'Em enchimento / manutenção' },
-              { cor: CORES.vermelho, texto: 'Coleta acionada' },
-            ].map((item) => (
-              <span key={item.texto} className="flex items-center gap-1.5 text-[9px] font-bold text-[#0D152E]/65">
-                <span className="h-2 w-2 rounded-full" style={{ background: item.cor }} /> {item.texto}
-              </span>
-            ))}
-            <span className="text-[9px] text-[#0D152E]/45">© OpenStreetMap</span>
-          </div>
+          <BarraLegenda className="mt-4 lg:hidden" />
         </div>
       </div>
     </div>

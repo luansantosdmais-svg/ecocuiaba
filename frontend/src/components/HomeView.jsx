@@ -7,16 +7,16 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
   const maisPerto = [...totens].sort((a, b) => (Number(a.distancia_km) || 99) - (Number(b.distancia_km) || 99))[0]
   const proximos = [...totens]
     .sort((a, b) => (Number(a.distancia_km) || 99) - (Number(b.distancia_km) || 99))
-    .slice(0, 3)
+    .slice(0, 4)
   const nome = sessao?.nome || 'visitante'
   const logado = Boolean(sessao)
   const inicialPerfil = (sessao?.nome?.trim()?.[0] || 'V').toUpperCase()
 
   return (
     <div className="animate-eco-rise">
-      <div className="grid grid-cols-1 items-start gap-0 md:grid-cols-12 md:gap-8">
-        <div className="md:col-span-7">
-          <div className="mb-4 flex items-start justify-between gap-3">
+      <div className="grid grid-cols-1 items-stretch gap-0 lg:grid-cols-12 lg:gap-6">
+        <div className="flex flex-col lg:col-span-7 lg:justify-between lg:space-y-4 lg:pb-5">
+          <div className="mb-4 flex items-start justify-between gap-3 lg:mb-0">
             <div>
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#2948D8]">EcoCuiabá • IPTU sustentável</p>
               <h1 className="mt-1 text-[25px] font-extrabold leading-tight tracking-tight text-[#0D152E]">
@@ -38,7 +38,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
           </div>
 
           {!logado ? (
-            <div className="mb-4 rounded-[24px] border border-[#2948D8]/25 bg-[#EAF1FF] p-4">
+            <div className="mb-4 rounded-[24px] border border-[#2948D8]/25 bg-[#EAF1FF] p-4 lg:mb-0">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={17} className="text-[#2948D8]" />
                 <p className="text-[12px] font-extrabold text-[#0D152E]">Acesse com seu CPF</p>
@@ -65,7 +65,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
             </div>
           ) : null}
 
-          <section className="relative overflow-hidden rounded-[28px] bg-[#0D152E] p-5 text-white shadow-xl">
+          <section className="relative overflow-hidden rounded-[28px] bg-[#0D152E] p-5 text-white shadow-xl lg:p-4">
             <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-[#2948D8]/30 blur-2xl" />
             <div className="relative flex items-center justify-between gap-3">
               <div>
@@ -84,7 +84,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
               <AnelProgresso valor={resumo.progresso_percentual} meta={resumo.meta_iptu_reais} />
             </div>
 
-            <div className="relative mt-5 grid grid-cols-2 gap-2">
+            <div className="relative mt-5 grid grid-cols-2 gap-2 lg:mt-4">
               <div className="rounded-2xl bg-white/8 p-3">
                 <p className="text-[9px] font-bold text-white/50">Falta p/ meta</p>
                 <p className="mt-1 text-[15px] font-extrabold text-white">{reais(resumo.falta_meta_reais)}</p>
@@ -102,7 +102,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
             </div>
           </section>
 
-          <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:mt-0">
             <button
               type="button"
               onClick={onDescarte}
@@ -153,7 +153,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
             <ArrowRight size={14} className="text-[#2948D8]" />
           </button>
 
-          <div className="mt-5">
+          <div className="mt-5 lg:mt-0">
             <p className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-[#0D152E]/45">Impacto registrado</p>
             <div className="grid grid-cols-3 gap-2">
               <MiniEstatistica Icon={Recycle} valor={resumo.kg_reciclados.toFixed(1).replace('.', ',')} label="kg reciclados" />
@@ -162,7 +162,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
             </div>
           </div>
 
-          <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#EAF1FF] px-3 py-2.5">
+          <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#EAF1FF] px-3 py-2.5 lg:mt-0">
             <span className="flex items-center gap-1.5 text-[9px] font-bold text-[#0D152E]/55">
               <Bell size={12} className="text-[#2948D8]" />
               {conectado === 'online' ? 'Dados sincronizados com o banco' : conectado === 'offline' ? 'Rede indisponível — ações na fila' : 'Armazenamento local ativo'}
@@ -171,8 +171,8 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
           </div>
         </div>
 
-        <aside className="hidden md:col-span-5 md:block">
-          <section className="rounded-[26px] border border-[#DCE7FE] bg-white p-5 shadow-sm">
+        <aside className="hidden lg:col-span-5 lg:flex lg:flex-col">
+          <section className="rounded-[26px] border border-[#DCE7FE] bg-white p-5 shadow-sm lg:flex lg:h-full lg:flex-col">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#2948D8]">Rede de coleta</p>
@@ -187,7 +187,7 @@ export default function HomeView({ sessao, estado, resumo, conectado, onDescarte
               </button>
             </div>
 
-            <div className="mt-4 space-y-3">
+            <div className="mt-4 space-y-3 lg:mt-4 lg:flex lg:flex-1 lg:flex-col lg:justify-between lg:gap-3 lg:space-y-0">
               {proximos.map((totem) => {
                 const disponivel = Math.max(0, Number(totem.capacidade_max_kg || 50) - Number(totem.peso_atual_kg || 0))
                 return (
