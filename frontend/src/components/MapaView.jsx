@@ -117,7 +117,7 @@ function BarraLegenda({ className = '' }) {
       <span className="text-[9px] font-extrabold uppercase tracking-wide text-[#0D152E]/55">Legenda</span>
       {[
         { cor: CORES.verde, texto: 'Livre' },
-        { cor: CORES.laranja, texto: 'Em enchimento / manutenção' },
+        { cor: CORES.laranja, texto: 'Preenchendo / manutenção' },
         { cor: CORES.vermelho, texto: 'Coleta acionada' },
       ].map((item) => (
         <span key={item.texto} className="flex items-center gap-1.5 text-[9px] font-bold text-[#0D152E]/65">

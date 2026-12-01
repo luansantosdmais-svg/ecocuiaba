@@ -264,7 +264,7 @@ export function statusDoTotem(totem) {
   }
   const pct = porcentagem(totem)
   if (pct >= 80) return { chave: 'cheio', cor: CORES.vermelho, texto: 'Cheio', detalhe: 'Coleta acionada' }
-  if (pct >= 50) return { chave: 'enchendo', cor: CORES.laranja, texto: 'Em enchimento', detalhe: 'Disponível' }
+  if (pct >= 50) return { chave: 'enchendo', cor: CORES.laranja, texto: 'Preenchendo', detalhe: 'Disponível' }
   return { chave: 'livre', cor: CORES.verde, texto: 'Livre', detalhe: 'Disponível' }
 }
 
